@@ -1,8 +1,35 @@
 # TankMech Assets Editor
 
-An external **tool-mod** for TankMech: an in-game constructor for 3D tanks and units that captures 2D frames for the renderer. It is loaded by the game as a mod, not bundled into the core download.
+An external **tool-mod** for TankMech: an in-game constructor for tanks and units that captures 2D frames for the renderer. It is loaded by the game as a mod, not bundled into the core download.
 
-> Status: scaffold (P0). The mod loads in the sandbox and can export a content package; the 3D viewport, model format and picture capture are the next slices (the core `creator-system` milestones M11.x).
+> Status: vertical slice 1. The mod loads in the sandbox, authors one unit (a painted 16×16 frame plus a reused archetype), previews it with the game's sprite placement, and exports a versioned content package the game loads and draws. Multi-frame/mech animation, 3D meshing and custom outposts are later slices.
+
+## What it makes
+
+One representative unit per export:
+
+- **A 2D frame** painted on a 16×16 grid, exported as a transparent PNG. This is the exact image the game renders.
+- **A preserved 3D source**: the painted cells are also written as a voxel model, so the 3D origin is kept even though the game draws the 2D frame.
+- **A unit** that reuses an existing archetype's stats (`scout`, `infantry`, `tank`, `artillery`, `turret`). The editor changes how a kind looks, not how it plays; new stats and new weapon kinds stay code (a later milestone).
+
+## Content package format (schemaVersion 1)
+
+The export is a `content` mod. The envelope is `mod.json` (its `content.units` lists the unit ids); the body is:
+
+```text
+content/models/<id>.json   { schemaVersion, id, parts: [{ kind: "voxels", cells: [{x,y,z}] }] }
+content/assets/<id>.json   { schemaVersion, key, kind: "image", file, displayWidth, angleOffset, model? }
+content/units/<id>.json    { schemaVersion, id, name, base: <archetype>, asset: <key> }
+assets/<id>.png            the 2D frame (a data URL in the package's file map)
+```
+
+`displayWidth` is the on-screen width in world units; `angleOffset` (radians) turns art whose default facing is not +x. The host re-validates the whole package (`src/content/package.ts` in the core repo) before storing it, so a malformed package is rejected with the failing field named. The game resolves the package at load and draws the unit's frame through its normal sprite path, falling back to the gray placeholder if the art is missing.
+
+## Tagging
+
+TankMech only scans an approved catalog and requires each mod repository to carry the **`tankmech-mod`** GitHub topic. Add it under the repo's **About** settings (the gear next to "About"). A repo without the topic is listed but not installable.
+
+For stable installs, also push a version tag (e.g. `v0.1.0`); TankMech can pin an exact version through jsDelivr (`…@v0.1.0/…`).
 
 ## How it is installed
 
@@ -24,9 +51,9 @@ The manifest (`mod.json`) is the contract:
 The editor runs in a sandboxed `<iframe sandbox="allow-scripts">` with an opaque origin, so it cannot touch the host page. Its only link is a `postMessage` protocol (see `src/mod/protocol.ts` in the core repo):
 
 - Host → tool: `hello` (protocol version, game version, capabilities).
-- Tool → host: `ready`, `log`, and `export` (a finished content package: a `mod.json` value plus file contents).
+- Tool → host: `ready`, `log`, and `export` (a finished content package: a `mod.json` value plus the file contents).
 
-The host validates every message and only accepts them from the mounted iframe. A tool never gets ambient authority; each capability is granted explicitly.
+The host validates every message and only accepts them from the mounted iframe. A tool never gets ambient authority; each capability is granted explicitly. The `export` files map carries the JSON definitions as objects and the PNG as a `data:image/...` URL; the host validates the package body and stores it as an installed content mod.
 
 ## Developing
 
@@ -42,8 +69,8 @@ Then point the game's Mods screen at this repository, or load `index.html` as th
 
 ```text
 mod.json     Manifest the game reads to install and launch the tool
-index.html   The tool UI (header, palette, grid canvas)
-editor.js    Handshake, grid editor and package export
+index.html   The tool UI (header, authoring panel, grid + preview canvases)
+editor.js    Handshake, grid painter, preview and package export
 ```
 
 ## License

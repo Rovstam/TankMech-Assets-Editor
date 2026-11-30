@@ -13,6 +13,7 @@
         --accent: #46e0b0;
         --text: #e8eef2;
         --muted: #8194a0;
+        --warn: #ffb454;
       }
       * { box-sizing: border-box; }
       html, body { margin: 0; height: 100%; }
@@ -33,28 +34,36 @@
       }
       header h1 { font-size: 16px; margin: 0; }
       header .spacer { flex: 1; }
-      .status { color: var(--muted); font-size: 12px; }
+      .status { color: var(--muted); font-size: 12px; max-width: 60ch; }
+      .status.error { color: var(--warn); }
       main { flex: 1; display: flex; min-height: 0; }
       .tools {
-        width: 200px;
+        width: 220px;
         border-right: 1px solid var(--edge);
         padding: 12px;
         display: flex;
         flex-direction: column;
-        gap: 8px;
+        gap: 10px;
+        overflow-y: auto;
       }
-      .tools button, header button {
+      .tools label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
+      .tools input, .tools select, .tools button, header button {
         background: var(--panel);
         color: var(--text);
         border: 1px solid var(--edge);
         border-radius: 6px;
-        padding: 8px 10px;
-        cursor: pointer;
+        padding: 7px 9px;
         font: inherit;
       }
+      .tools button, header button { cursor: pointer; }
       .tools button:hover, header button:hover { border-color: var(--accent); }
+      .tools button.active { border-color: var(--accent); color: var(--accent); }
       header button.primary { border-color: var(--accent); color: var(--accent); }
-      canvas { flex: 1; width: 100%; height: 100%; image-rendering: pixelated; cursor: crosshair; }
+      .row { display: flex; gap: 8px; }
+      .row > * { flex: 1; }
+      .stage { flex: 1; display: flex; align-items: stretch; min-height: 0; }
+      .stage canvas { flex: 1; width: 100%; height: 100%; image-rendering: pixelated; }
+      #grid { cursor: crosshair; border-right: 1px solid var(--edge); }
       .hint { color: var(--muted); font-size: 12px; }
     </style>
   </head>
@@ -67,11 +76,29 @@
     </header>
     <main>
       <aside class="tools">
-        <button data-cell="1" class="active">Block</button>
-        <button data-cell="0">Erase</button>
-        <p class="hint">Click the grid to place or erase a block. Export sends a content package to the host.</p>
+        <label>Name<input id="name" type="text" value="Custom Tank" maxlength="64" /></label>
+        <label>Archetype (reused stats)
+          <select id="base">
+            <option value="scout">Scout</option>
+            <option value="infantry">Infantry</option>
+            <option value="tank" selected>Tank</option>
+            <option value="artillery">Artillery</option>
+            <option value="turret">Turret</option>
+          </select>
+        </label>
+        <label>Display width (world units)<input id="width" type="number" value="36" min="1" max="256" /></label>
+        <label>Art angle offset (degrees)<input id="angle" type="number" value="0" step="15" /></label>
+        <label>Preview facing (degrees)<input id="facing" type="number" value="0" step="15" /></label>
+        <div class="row">
+          <button data-brush="paint" class="active">Paint</button>
+          <button data-brush="erase">Erase</button>
+        </div>
+        <p class="hint">Paint the 16×16 frame. The preview uses the game's placement (scale = width / texture, rotation = facing + offset). Export sends a content package to the host.</p>
       </aside>
-      <canvas id="grid" width="512" height="512"></canvas>
+      <div class="stage">
+        <canvas id="grid" width="512" height="512"></canvas>
+        <canvas id="preview" width="512" height="512"></canvas>
+      </div>
     </main>
     <script src="editor.js"></script>
   </body>
