@@ -1,0 +1,11 @@
+{
+  "schemaVersion": 1,
+  "id": "tankmech-assets-editor",
+  "name": "TankMech Assets Editor",
+  "version": "0.1.0",
+  "author": "TankMech",
+  "description": "In-game constructor for 3D tanks and units; captures 2D frames for the renderer.",
+  "minGameVersion": "0.0.0",
+  "kind": "tool",
+  "entry": "index.html"
+}

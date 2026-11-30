@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>TankMech Assets Editor</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        --bg: #0b0f12;
+        --panel: #161e23;
+        --edge: #2b373e;
+        --accent: #46e0b0;
+        --text: #e8eef2;
+        --muted: #8194a0;
+      }
+      * { box-sizing: border-box; }
+      html, body { margin: 0; height: 100%; }
+      body {
+        background: var(--bg);
+        color: var(--text);
+        font: 14px/1.4 "Segoe UI", system-ui, sans-serif;
+        display: flex;
+        flex-direction: column;
+      }
+      header {
+        display: flex;
+        align-items: center;
+        gap: 16px;
+        padding: 10px 16px;
+        border-bottom: 1px solid var(--edge);
+        background: var(--panel);
+      }
+      header h1 { font-size: 16px; margin: 0; }
+      header .spacer { flex: 1; }
+      .status { color: var(--muted); font-size: 12px; }
+      main { flex: 1; display: flex; min-height: 0; }
+      .tools {
+        width: 200px;
+        border-right: 1px solid var(--edge);
+        padding: 12px;
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+      }
+      .tools button, header button {
+        background: var(--panel);
+        color: var(--text);
+        border: 1px solid var(--edge);
+        border-radius: 6px;
+        padding: 8px 10px;
+        cursor: pointer;
+        font: inherit;
+      }
+      .tools button:hover, header button:hover { border-color: var(--accent); }
+      header button.primary { border-color: var(--accent); color: var(--accent); }
+      canvas { flex: 1; width: 100%; height: 100%; image-rendering: pixelated; cursor: crosshair; }
+      .hint { color: var(--muted); font-size: 12px; }
+    </style>
+  </head>
+  <body>
+    <header>
+      <h1>TankMech Assets Editor</h1>
+      <span class="status" id="status">starting…</span>
+      <span class="spacer"></span>
+      <button class="primary" id="export">Export package</button>
+    </header>
+    <main>
+      <aside class="tools">
+        <button data-cell="1" class="active">Block</button>
+        <button data-cell="0">Erase</button>
+        <p class="hint">Click the grid to place or erase a block. Export sends a content package to the host.</p>
+      </aside>
+      <canvas id="grid" width="512" height="512"></canvas>
+    </main>
+    <script src="editor.js"></script>
+  </body>
+</html>
