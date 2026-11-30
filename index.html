@@ -33,7 +33,7 @@
         background: var(--panel);
       }
       header h1 { font-size: 16px; margin: 0; }
-      header .spacer { flex: 1; }
+      header .spacer { flex: 1; margin-right: 140px; }
       .status { color: var(--muted); font-size: 12px; max-width: 60ch; }
       .status.error { color: var(--warn); }
       main { flex: 1; display: flex; min-height: 0; }
@@ -93,7 +93,7 @@
           <button data-brush="paint" class="active">Paint</button>
           <button data-brush="erase">Erase</button>
         </div>
-        <p class="hint">Paint the 16×16 frame. The preview uses the game's placement (scale = width / texture, rotation = facing + offset). Export sends a content package to the host.</p>
+        <p class="hint">Paint the 16×16 frame. The preview uses the game's placement (scale = width / texture, rotation = facing + offset). Export sends a content package to the host. Use the host's <strong>Close editor</strong> button (top-right) or <strong>Esc</strong> to return to the game.</p>
       </aside>
       <div class="stage">
         <canvas id="grid" width="512" height="512"></canvas>

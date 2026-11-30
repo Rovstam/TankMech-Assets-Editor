@@ -22,12 +22,20 @@
   const grid = document.getElementById('grid');
   const preview = document.getElementById('preview');
   const ctx = grid.getContext('2d');
-  const pctx = preview.getContext('2d');
+  const pctx = preview?.getContext('2d') ?? null;
   const nameEl = document.getElementById('name');
   const baseEl = document.getElementById('base');
   const widthEl = document.getElementById('width');
   const angleEl = document.getElementById('angle');
   const facingEl = document.getElementById('facing');
+  const legacyLayout =
+    preview === null ||
+    nameEl === null ||
+    baseEl === null ||
+    widthEl === null ||
+    angleEl === null ||
+    facingEl === null;
+  if (legacyLayout) document.querySelector('.tools')?.append(exportBtn);
 
   const GRID = 16;
   const CELL = grid.width / GRID;
@@ -58,7 +66,7 @@
         setStatus('host protocol mismatch', true);
         return;
       }
-      setStatus('ready');
+      setStatus(legacyLayout ? 'ready (older layout; export uses defaults)' : 'ready');
       log(`editor ready (game ${data.gameVersion}, capabilities: ${(data.capabilities || []).join(', ')})`);
       post({ source: TOOL, type: 'ready' });
     } else if (data.type === 'result') {
@@ -104,10 +112,12 @@
     drawPreview();
   });
 
-  for (const button of document.querySelectorAll('.tools button[data-brush]')) {
+  for (const button of document.querySelectorAll('.tools button[data-brush], .tools button[data-cell]')) {
     button.addEventListener('click', () => {
-      brush = button.dataset.brush;
-      for (const other of document.querySelectorAll('.tools button[data-brush]')) other.classList.remove('active');
+      brush = button.dataset.brush ?? (button.dataset.cell === '0' ? 'erase' : 'paint');
+      for (const other of document.querySelectorAll('.tools button[data-brush], .tools button[data-cell]')) {
+        other.classList.remove('active');
+      }
       button.classList.add('active');
     });
   }
@@ -115,6 +125,7 @@
   // --- preview (mirrors the game's sprite placement) ----------------------------------------
 
   function drawPreview() {
+    if (preview === null || pctx === null) return;
     const size = preview.width;
     pctx.clearRect(0, 0, size, size);
     pctx.fillStyle = '#0b0f12';
@@ -146,12 +157,12 @@
   }
 
   function clampWidth() {
-    const value = Number(widthEl.value);
+    const value = Number(widthEl?.value ?? 36);
     if (!Number.isFinite(value)) return 36;
     return Math.min(256, Math.max(1, value));
   }
 
-  for (const input of [widthEl, angleEl, facingEl]) input.addEventListener('input', drawPreview);
+  for (const input of [widthEl, angleEl, facingEl]) input?.addEventListener('input', drawPreview);
 
   // --- export -------------------------------------------------------------------------------
 
@@ -188,10 +199,10 @@
   }
 
   exportBtn.addEventListener('click', () => {
-    const name = nameEl.value.trim();
-    const base = baseEl.value;
+    const name = nameEl?.value.trim() ?? 'Custom Tank';
+    const base = baseEl?.value ?? 'tank';
     const displayWidth = clampWidth();
-    const angleOffset = ((Number(angleEl.value) || 0) * Math.PI) / 180;
+    const angleOffset = ((Number(angleEl?.value) || 0) * Math.PI) / 180;
     const id = slugify(name);
 
     const problem = validate(id, name, base, displayWidth);
