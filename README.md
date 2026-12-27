@@ -2,7 +2,7 @@
 
 An external **tool-mod** for TankMech: an in-game constructor for tanks and units that captures 2D frames for the renderer. It is loaded by the game as a mod, not bundled into the core download.
 
-> Status: vertical slice 1. The mod loads in the sandbox, authors one unit (a painted 16×16 frame plus a reused archetype), previews it with the game's sprite placement, and exports a versioned content package the game loads and draws. Multi-frame/mech animation, 3D meshing and custom outposts are later slices.
+> Status: vertical slice 1. The mod loads in the sandbox, authors one unit (a painted 16×16 frame plus a reused archetype), previews it with the game's sprite placement, and exports a versioned content package the game loads and draws. It can also download the painted 2D frame as a standalone `.tmframes` file. Multi-frame/mech animation, 3D meshing and custom outposts are later slices.
 
 ## What it makes
 
@@ -48,7 +48,7 @@ The manifest (`mod.json`) is the contract:
 
 ## How it talks to the game
 
-The editor runs in a sandboxed `<iframe sandbox="allow-scripts">` with an opaque origin, so it cannot touch the host page. Its only link is a `postMessage` protocol (see `src/mod/protocol.ts` in the core repo):
+The editor runs in a sandboxed `<iframe sandbox="allow-scripts allow-downloads">` with an opaque origin, so it cannot touch the host page. Its only host link is a `postMessage` protocol (see `src/mod/protocol.ts` in the core repo); `.tmframes` files are downloaded directly from the sandbox:
 
 - Host → tool: `hello` (protocol version, game version, capabilities).
 - Tool → host: `ready`, `log`, and `export` (a finished content package: a `mod.json` value plus the file contents).
@@ -65,12 +65,16 @@ npx serve .
 
 Then point the game's Mods screen at this repository, or load `index.html` as the tool `entry`.
 
+Run the standalone container-writer tests with `node --test tm-frames.test.js`.
+
 ## Layout
 
 ```text
-mod.json     Manifest the game reads to install and launch the tool
-index.html   The tool UI (header, authoring panel, grid + preview canvases)
-editor.js    Handshake, grid painter, preview and package export
+mod.json         Manifest the game reads to install and launch the tool
+index.html       The tool UI (header, authoring panel, grid + preview canvases)
+editor.js        Handshake, grid painter, preview and package export
+tm-frames.js     Bounded `.tmframes` container writer
+tm-frames.test.js  Node tests for the container writer
 ```
 
 ## License

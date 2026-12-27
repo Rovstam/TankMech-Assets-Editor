@@ -1,8 +1,7 @@
 // TankMech Assets Editor — tool-mod entry.
 //
-// Runs inside the host's sandboxed iframe (opaque origin, `allow-scripts`). It has no access to the host page; its
-// only link is the postMessage protocol in src/mod/protocol.ts. It announces `ready`, can `log`, and can `export`
-// a finished content package for the host to validate and install.
+// Runs inside the host's sandboxed iframe (opaque origin, `allow-scripts allow-downloads`). It has no access to the
+// host page; it announces `ready`, can `log` and `export` through the postMessage protocol, and can download `.tm` files.
 //
 // The editor authors ONE representative unit: a 16x16 pixel frame painted on the grid, plus a name, an archetype
 // whose stats are reused, and a display width. Export writes a versioned content package (schemaVersion 1):
@@ -19,6 +18,7 @@
 
   const statusEl = document.getElementById('status');
   const exportBtn = document.getElementById('export');
+  const frameExportBtn = document.getElementById('export-frames');
   const grid = document.getElementById('grid');
   const preview = document.getElementById('preview');
   const ctx = grid.getContext('2d');
@@ -189,6 +189,37 @@
     return off.toDataURL('image/png');
   }
 
+  function framePngBytes() {
+    const off = document.createElement('canvas');
+    off.width = GRID;
+    off.height = GRID;
+    const octx = off.getContext('2d');
+    if (octx === null) throw new Error('could not create the frame canvas');
+    octx.fillStyle = '#46e0b0';
+    for (const entry of cells) {
+      const [x, y] = entry.split(',').map(Number);
+      octx.fillRect(x, y, 1, 1);
+    }
+    const base64 = off.toDataURL('image/png').split(',')[1];
+    if (!base64) throw new Error('could not encode the painted frame');
+    const binary = atob(base64);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+    return bytes;
+  }
+
+  function downloadTmFrames(id, bytes) {
+    const url = URL.createObjectURL(new Blob([bytes], { type: 'application/octet-stream' }));
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `${id}.tmframes`;
+    link.hidden = true;
+    document.body.append(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
   function validate(id, name, base, displayWidth) {
     if (!name || name.trim() === '') return 'give the unit a name';
     if (cells.size === 0) return 'paint at least one cell before exporting';
@@ -255,6 +286,28 @@
     log(`exporting ${id} (${voxels.length} voxels, ${displayWidth} wide)`);
     setStatus(`exporting ${id}…`);
     post({ source: TOOL, type: 'export', requestId, manifest, files });
+  });
+
+  frameExportBtn?.addEventListener('click', async () => {
+    const name = nameEl?.value.trim() ?? 'Custom Tank';
+    const base = baseEl?.value ?? 'tank';
+    const displayWidth = clampWidth();
+    const id = slugify(name);
+    const problem = validate(id, name, base, displayWidth);
+    if (problem !== null) {
+      setStatus(problem, true);
+      return;
+    }
+
+    try {
+      const bytes = await window.TankMechTmFrames.encodeTmFrames(id, framePngBytes(), GRID, GRID);
+      downloadTmFrames(id, bytes);
+      log(`exported ${id}.tmframes`);
+      setStatus(`downloaded ${id}.tmframes`);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      setStatus(`.tmframes export failed: ${message}`, true);
+    }
   });
 
   drawGrid();

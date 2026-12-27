@@ -93,13 +93,15 @@
           <button data-brush="paint" class="active">Paint</button>
           <button data-brush="erase">Erase</button>
         </div>
-        <p class="hint">Paint the 16×16 frame. The preview uses the game's placement (scale = width / texture, rotation = facing + offset). Export sends a content package to the host. Use the host's <strong>Close editor</strong> button (top-right) or <strong>Esc</strong> to return to the game.</p>
+        <button id="export-frames" type="button">Export 2D .tmframes</button>
+        <p class="hint">Paint the 16×16 frame. Export 2D .tmframes downloads a standalone frame file; Export package sends a content package to the host. The preview uses the game's placement (scale = width / texture, rotation = facing + offset). Use the host's <strong>Close editor</strong> button (top-right) or <strong>Esc</strong> to return to the game.</p>
       </aside>
       <div class="stage">
         <canvas id="grid" width="512" height="512"></canvas>
         <canvas id="preview" width="512" height="512"></canvas>
       </div>
     </main>
+    <script src="tm-frames.js"></script>
     <script src="editor.js"></script>
   </body>
 </html>
