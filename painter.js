@@ -112,8 +112,30 @@
     if (snapshot instanceof Map) {
       return new Map(snapshot);
     }
-    if (snapshot && typeof snapshot === 'object' && snapshot.pixels instanceof Map) {
-      return { ...snapshot, pixels: new Map(snapshot.pixels) };
+    if (snapshot && typeof snapshot === 'object') {
+      const cloned = { ...snapshot };
+      if (snapshot.pixels instanceof Map) {
+        cloned.pixels = new Map(snapshot.pixels);
+      }
+      if (snapshot.trimPixels instanceof Map) {
+        cloned.trimPixels = new Map(snapshot.trimPixels);
+      }
+      if (snapshot.clips && typeof snapshot.clips === 'object') {
+        const clonedClips = {};
+        for (const name of Object.keys(snapshot.clips)) {
+          const clip = snapshot.clips[name];
+          if (clip && typeof clip === 'object') {
+            clonedClips[name] = {
+              fps: clip.fps,
+              frames: Array.isArray(clip.frames)
+                ? clip.frames.map((frame) => (frame instanceof Map ? new Map(frame) : frame))
+                : [],
+            };
+          }
+        }
+        cloned.clips = clonedClips;
+      }
+      return cloned;
     }
     return snapshot;
   }
@@ -175,6 +197,11 @@
     let cellSize = canvas.width / gridSize;
 
     let pixels = new Map();
+    let onionPixels = null;
+    let onionAlpha = 0.25;
+    let referencePixels = null;
+    let referenceAlpha = 0.35;
+    let referencePosition = 'under';
     let tool = 'paint';
     let drawing = false;
     let strokePushed = false;
@@ -218,11 +245,47 @@
         }
       }
 
+      // Optional reference layer underneath active pixels (e.g. dimmed body when editing trim)
+      if (referencePixels && referenceAlpha > 0 && referencePosition === 'under') {
+        ctx.save();
+        ctx.globalAlpha = referenceAlpha;
+        for (const [entry, hex] of referencePixels) {
+          const [x, y] = entry.split(',').map(Number);
+          ctx.fillStyle = hex;
+          ctx.fillRect(x * cellSize, y * cellSize, cellSize, cellSize);
+        }
+        ctx.restore();
+      }
+
+      // Optional onion-skin layer underneath active pixels (previous animation frame)
+      if (onionPixels && onionAlpha > 0) {
+        ctx.save();
+        ctx.globalAlpha = onionAlpha;
+        for (const [entry, hex] of onionPixels) {
+          const [x, y] = entry.split(',').map(Number);
+          ctx.fillStyle = hex;
+          ctx.fillRect(x * cellSize, y * cellSize, cellSize, cellSize);
+        }
+        ctx.restore();
+      }
+
       // Painted pixels
       for (const [entry, hex] of pixels) {
         const [x, y] = entry.split(',').map(Number);
         ctx.fillStyle = hex;
         ctx.fillRect(x * cellSize, y * cellSize, cellSize, cellSize);
+      }
+
+      // Optional reference layer on top of active pixels (e.g. trim when editing body)
+      if (referencePixels && referenceAlpha > 0 && referencePosition === 'over') {
+        ctx.save();
+        ctx.globalAlpha = referenceAlpha;
+        for (const [entry, hex] of referencePixels) {
+          const [x, y] = entry.split(',').map(Number);
+          ctx.fillStyle = hex;
+          ctx.fillRect(x * cellSize, y * cellSize, cellSize, cellSize);
+        }
+        ctx.restore();
       }
 
       // Live overlay preview for line/rect
@@ -424,6 +487,23 @@
       },
       getPixels() {
         return pixels;
+      },
+      setReferencePixels(nextRef, alpha, position) {
+        referencePixels = nextRef instanceof Map && nextRef.size > 0 ? nextRef : null;
+        referenceAlpha =
+          typeof alpha === 'number' && Number.isFinite(alpha)
+            ? Math.min(1, Math.max(0, alpha))
+            : 0.35;
+        referencePosition = position === 'over' ? 'over' : 'under';
+        draw();
+      },
+      setOnionPixels(nextOnion, alpha) {
+        onionPixels = nextOnion instanceof Map && nextOnion.size > 0 ? nextOnion : null;
+        onionAlpha =
+          typeof alpha === 'number' && Number.isFinite(alpha)
+            ? Math.min(1, Math.max(0, alpha))
+            : 0.25;
+        draw();
       },
       setTool(nextTool) {
         if (TOOLS.includes(nextTool)) {

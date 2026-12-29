@@ -4,6 +4,9 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>TankMech Assets Editor</title>
+    <script type="importmap">
+      { "imports": { "three": "./vendor/three/build/three.module.js" } }
+    </script>
     <style>
       :root {
         color-scheme: dark;
@@ -191,9 +194,202 @@
       }
       .row { display: flex; gap: 6px; }
       .row > * { flex: 1; }
+      .paint-warning {
+        margin: 0;
+        padding: 6px 8px;
+        font-size: 12px;
+        line-height: 1.35;
+        color: var(--warn);
+        background: rgba(255, 180, 84, 0.08);
+        border: 1px solid rgba(255, 180, 84, 0.45);
+        border-radius: 6px;
+      }
+      .preview-team-row {
+        display: flex;
+        gap: 6px;
+        align-items: center;
+      }
+      .preview-team-row select { flex: 1; min-width: 0; }
+      .preview-team-row input[type="color"] {
+        width: 38px;
+        height: 30px;
+        padding: 2px;
+        cursor: pointer;
+        flex-shrink: 0;
+      }
+      .workspace { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+      .mode-tabs {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        padding: 6px 12px;
+        border-bottom: 1px solid var(--edge);
+        background: var(--panel);
+      }
+      .mode-tab {
+        background: var(--bg);
+        color: var(--muted);
+        border: 1px solid var(--edge);
+        border-radius: 6px;
+        padding: 5px 12px;
+        font: inherit;
+        font-size: 12px;
+        cursor: pointer;
+      }
+      .mode-tab:hover { border-color: var(--accent); color: var(--text); }
+      .mode-tab.active { border-color: var(--accent); color: var(--accent); background: rgba(70, 224, 176, 0.08); }
       .stage { flex: 1; display: flex; align-items: stretch; min-height: 0; }
+      .stage[hidden] { display: none; }
       .stage canvas { flex: 1; width: 100%; height: 100%; image-rendering: pixelated; }
       #grid { cursor: crosshair; border-right: 1px solid var(--edge); }
+      .stage-3d { flex: 1; display: flex; align-items: stretch; min-height: 0; }
+      .stage-3d[hidden] { display: none; }
+      #viewport-3d {
+        flex: 1;
+        min-width: 0;
+        min-height: 0;
+        position: relative;
+        background: radial-gradient(circle at 50% 40%, #1c262c 0%, #0b0f12 85%);
+      }
+      .viewport-3d-error {
+        padding: 20px;
+        color: var(--warn);
+        font-size: 13px;
+        text-align: center;
+      }
+      .panel-3d {
+        width: 270px;
+        flex-shrink: 0;
+        border-left: 1px solid var(--edge);
+        padding: 12px;
+        background: var(--panel);
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+        overflow-y: auto;
+      }
+      .panel-3d h2, .panel-3d h3 {
+        margin: 0;
+        font-size: 12px;
+        text-transform: uppercase;
+        letter-spacing: 0.05em;
+        color: var(--muted);
+      }
+      .panel-3d label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
+      .panel-3d button, .panel-3d select, .panel-3d input[type="number"] {
+        background: var(--bg);
+        color: var(--text);
+        border: 1px solid var(--edge);
+        border-radius: 6px;
+        padding: 6px 8px;
+        font: inherit;
+        font-size: 12px;
+      }
+      .panel-3d button { cursor: pointer; }
+      .panel-3d button:hover:not(:disabled) { border-color: var(--accent); }
+      .panel-3d button:disabled { opacity: 0.45; cursor: not-allowed; }
+      .panel-3d button.active { border-color: var(--accent); color: var(--accent); }
+      .panel-3d button.primary {
+        border-color: var(--accent);
+        color: var(--bg);
+        background: var(--accent);
+        font-weight: 600;
+      }
+      .panel-3d button.primary:hover:not(:disabled) { opacity: 0.92; }
+      .panel-3d-section {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        padding-top: 8px;
+        border-top: 1px solid var(--edge);
+      }
+      .glb-budget {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        padding-top: 8px;
+        border-top: 1px solid var(--edge);
+      }
+      .budget-header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 6px;
+      }
+      .budget-badge {
+        font-size: 10px;
+        font-weight: 700;
+        padding: 2px 6px;
+        border-radius: 999px;
+        border: 1px solid var(--edge);
+        color: var(--muted);
+      }
+      .budget-badge.pass { border-color: var(--accent); color: var(--accent); background: rgba(70, 224, 176, 0.1); }
+      .budget-badge.fail { border-color: var(--warn); color: var(--warn); background: rgba(255, 180, 84, 0.12); }
+      .budget-meter { display: flex; flex-direction: column; gap: 2px; font-size: 11px; }
+      .budget-meter-row { display: flex; justify-content: space-between; gap: 6px; }
+      .budget-meter-label { color: var(--muted); }
+      .budget-meter-val { color: var(--text); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+      .budget-meter-val.fail { color: var(--warn); }
+      .budget-bar { height: 4px; background: var(--bg); border-radius: 999px; overflow: hidden; border: 1px solid var(--edge); }
+      .budget-bar-fill { height: 100%; background: var(--accent); }
+      .budget-bar-fill.fail { background: var(--warn); }
+      .budget-issues {
+        margin: 4px 0 0;
+        padding-left: 16px;
+        font-size: 11px;
+        color: var(--warn);
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+      }
+      .budget-empty { font-size: 12px; color: var(--muted); margin: 0; }
+      .anim-bar {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 8px 12px;
+        border-top: 1px solid var(--edge);
+        background: var(--panel);
+        flex-wrap: wrap;
+        font-size: 12px;
+      }
+      .anim-bar[hidden] { display: none; }
+      .anim-group { display: flex; align-items: center; gap: 4px; }
+      .anim-bar button {
+        background: var(--bg);
+        color: var(--text);
+        border: 1px solid var(--edge);
+        border-radius: 6px;
+        padding: 4px 8px;
+        font: inherit;
+        cursor: pointer;
+      }
+      .anim-bar button:hover:not(:disabled) { border-color: var(--accent); }
+      .anim-bar button:disabled { opacity: 0.45; cursor: not-allowed; }
+      .anim-bar button.active { border-color: var(--accent); color: var(--accent); }
+      .frame-list {
+        display: flex;
+        align-items: center;
+        gap: 4px;
+        flex: 1;
+        min-width: 120px;
+        overflow-x: auto;
+        padding: 2px 0;
+      }
+      .frame-btn { min-width: 28px; text-align: center; padding: 3px 6px; }
+      .frame-hint { color: var(--muted); font-size: 12px; white-space: nowrap; }
+      .fps-field { display: flex; align-items: center; gap: 4px; color: var(--muted); }
+      .fps-field input {
+        width: 52px;
+        background: var(--bg);
+        color: var(--text);
+        border: 1px solid var(--edge);
+        border-radius: 6px;
+        padding: 3px 6px;
+        font: inherit;
+      }
+      .anim-sep { width: 1px; height: 22px; background: var(--edge); flex-shrink: 0; }
       .hint { color: var(--muted); font-size: 12px; margin: 0; }
     </style>
   </head>
@@ -263,6 +459,23 @@
         <label>Display width (world units)<input id="width" type="number" value="36" min="1" max="256" /></label>
         <label>Art angle offset (degrees)<input id="angle" type="number" value="0" step="15" /></label>
         <label>Preview facing (degrees)<input id="facing" type="number" value="0" step="15" /></label>
+        <label>Paint mode
+          <select id="paint-mode">
+            <option value="team" selected>Team paint (grayscale)</option>
+            <option value="fixed">Fixed colors (untinted)</option>
+          </select>
+        </label>
+        <p id="paint-warning" class="paint-warning" role="status" hidden>Body has colored pixels — use grayscale for team paint, or switch to Fixed colors.</p>
+        <label>Preview team
+          <div class="preview-team-row">
+            <select id="preview-team"></select>
+            <input id="preview-team-custom" type="color" value="#4f9d69" aria-label="Custom preview team color" hidden />
+          </div>
+        </label>
+        <div class="row" role="group" aria-label="Edit layer">
+          <button type="button" data-layer="body" class="active">Body</button>
+          <button type="button" data-layer="trim">Trim (untinted)</button>
+        </div>
 
         <section class="color-section" aria-label="Color">
           <h2>Color</h2>
@@ -303,15 +516,80 @@
         <button id="export-frames" type="button">Export 2D .tmframes</button>
         <p class="hint">Hold <strong>Shift</strong> while dragging <strong>Rect</strong> for a filled rectangle. Use <strong>Ctrl+Z</strong> / <strong>Ctrl+Y</strong> to undo/redo. Grayscale tones work naturally with team-paint tinting. Export 2D .tmframes downloads the selected unit's standalone frame file; Export package sends the multi-unit content package to the host. Use the host's <strong>Close editor</strong> button (top-right) or <strong>Esc</strong> to return to the game.</p>
       </aside>
-      <div class="stage">
-        <canvas id="grid" width="512" height="512"></canvas>
-        <canvas id="preview" width="512" height="512"></canvas>
+      <div class="workspace">
+        <nav class="mode-tabs" aria-label="Editor mode">
+          <button id="tab-2d" type="button" class="mode-tab active">2D Paint</button>
+          <button id="tab-3d" type="button" class="mode-tab">3D View / .glb</button>
+        </nav>
+        <div class="stage" id="stage-2d">
+          <canvas id="grid" width="512" height="512"></canvas>
+          <canvas id="preview" width="512" height="512"></canvas>
+        </div>
+        <div class="stage-3d" id="stage-3d" hidden>
+          <div id="viewport-3d"></div>
+          <aside class="panel-3d" aria-label="3D viewport controls">
+            <h2>3D Model</h2>
+            <div class="row">
+              <button id="import-glb" type="button">Import .glb</button>
+              <button id="show-voxels-3d" type="button">Show 2D voxels</button>
+            </div>
+            <input id="import-glb-input" type="file" accept=".glb" hidden />
+            <div class="panel-3d-section">
+              <h3>Camera</h3>
+              <div class="row" role="group" aria-label="Camera presets">
+                <button type="button" data-camera="top">Top-down</button>
+                <button type="button" data-camera="iso" class="active">3/4 Ortho</button>
+                <button type="button" data-camera="orbit">Free Orbit</button>
+              </div>
+            </div>
+            <button id="capture-2d" type="button" class="primary">Take picture for 2D</button>
+            <div id="glb-anim-section" class="panel-3d-section" hidden>
+              <h3>.glb Animation</h3>
+              <label>Clip
+                <select id="glb-clip"></select>
+              </label>
+              <label>Scrub pose
+                <input id="glb-scrub" type="range" min="0" max="1" step="0.01" value="0" />
+              </label>
+              <label>Capture frames (1–24)
+                <input id="glb-capture-frames" type="number" min="1" max="24" value="6" />
+              </label>
+              <button id="glb-capture-clip" type="button">Capture clip to 2D</button>
+            </div>
+            <section id="glb-budget" class="glb-budget" aria-label="GLB budget meter">
+              <div class="budget-header">
+                <h3>Budget Meter</h3>
+                <span class="budget-badge" id="glb-budget-badge">READY</span>
+              </div>
+              <p class="budget-empty">Import a <code>.glb</code> to inspect triangles, textures, clips, skins, morphs, and extensions.</p>
+            </section>
+          </aside>
+        </div>
+        <section class="anim-bar" id="anim-bar" aria-label="Animation">
+          <div class="anim-group" role="group" aria-label="Animation clip">
+            <button type="button" data-clip="idle" class="active">Idle (1)</button>
+            <button type="button" data-clip="move">Move (0)</button>
+          </div>
+          <span class="anim-sep" aria-hidden="true"></span>
+          <div id="frame-list" class="frame-list" role="group" aria-label="Frames"></div>
+          <span class="anim-sep" aria-hidden="true"></span>
+          <div class="anim-group">
+            <button id="frame-add" type="button">+ Frame</button>
+            <button id="frame-dup" type="button">Dup</button>
+            <button id="frame-del" type="button">Del</button>
+          </div>
+          <label class="fps-field">FPS<input id="clip-fps" type="number" min="1" max="30" value="6" /></label>
+          <button id="onion-toggle" type="button">Onion</button>
+          <button id="anim-play" type="button">Play</button>
+        </section>
       </div>
     </main>
     <script src="tm-frames.js"></script>
     <script src="project.js"></script>
     <script src="painter.js"></script>
     <script src="preview.js"></script>
+    <script src="glb-budget.js"></script>
     <script src="editor.js"></script>
+    <script type="module" src="viewport3d.js"></script>
   </body>
 </html>

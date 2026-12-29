@@ -2,14 +2,19 @@
 
 An external **tool-mod** for TankMech: an in-game constructor for tanks and units that captures 2D frames for the renderer. It is loaded by the game as a mod, not bundled into the core download.
 
-> Status: multi-unit project + 2D painter slice. The mod loads in the sandbox, authors a project containing up to 60 units (each with its own selectable 16×16 / 32×32 / 64×64 RGBA pixel frame, unit type, reused archetype, and placement), supports Save/Open `.tmproject.json` project files (including legacy v1 `cells` files), provides Paint/Erase/Fill/Line/Rect/Pick tools with color palette, swatches, undo/redo, Clear, and PNG import, previews the selected unit with the game's sprite placement, and exports a versioned multi-unit content package the game loads and draws. It can also download the selected unit's painted 2D frame as a standalone `.tmframes` file. Multi-frame/mech animation, 3D meshing and custom outposts are later slices.
+> Status: multi-unit project + 2D painter + animation loops + 3D viewport / `.glb` import slice. The mod loads in the sandbox, authors a project containing up to 60 units (each with its own selectable 16×16 / 32×32 / 64×64 RGBA pixel frame, optional `idle` and `move` animation clips, unit type, reused archetype, and placement), supports Save/Open `.tmproject.json` project files (including legacy v1 `cells` and single-frame files), provides Paint/Erase/Fill/Line/Rect/Pick tools with color palette, swatches, undo/redo, Clear, PNG import, onion skin, and live animation playback, includes a Three.js 3D viewport with `.glb` import, budget meter, voxel preview, and "Take picture for 2D" / clip frame capture, previews the selected unit with the game's sprite placement, and exports a versioned multi-unit content package the game loads and draws. It can also download the selected frame as a standalone `.tmframes` file. Custom outposts are later slices.
 
 ## What it makes
 
 A multi-unit project (up to 60 units per export), where each unit has:
 
-- **A 2D frame** painted on a selectable `16×16`, `32×32`, or `64×64` pixel grid (per unit), exported as a transparent PNG. This is the exact image the game renders. Grayscale tones work naturally with team-paint tinting.
+- **A 2D frame** painted on a selectable `16×16`, `32×32`, or `64×64` pixel grid (per unit), exported as a transparent PNG. This is the exact image the game renders. Each unit chooses a **Paint mode**: `team` (grayscale tinted at draw time by the team's color) or `fixed` (untinted).
+- **Optional untinted trim layer**: switch between **Body** and **Trim (untinted)** to paint glass, glows, or decals that keep their authored color over the team-tinted body. While editing Body, trim shows on top; while editing Trim, body shows dimmed underneath for alignment.
+- **Team paint preview & saturation warning**: preview the unit under any TankMech team palette color (plus Raw and Custom) using Phaser's `MULTIPLY` tint formula. If a `team`-painted body contains more than 10% saturated pixels, a non-blocking amber warning appears.
 - **2D painter tools**: Paint (pencil), Erase, Fill (iterative 4-connected flood fill), Line (Bresenham with live preview), Rect (outline, or hold `Shift` for filled), Pick (eyedropper), per-unit Undo/Redo (`Ctrl+Z` / `Ctrl+Y` / `Ctrl+Shift+Z`), Clear, and Import PNG (nearest-neighbor fit to the unit's grid size, alpha ≥ 128).
+- **Optional animation loops (`idle` & `move`)**: use the animation strip below the canvases to add (`+ Frame`), duplicate (`Dup` — duplicates Idle frame 1 when Move is empty), or delete (`Del`) frames (up to 24 frames per clip, `1..30` FPS), toggle **Onion** skin to view the previous frame faintly underneath the active frame, and click **Play / Pause** to preview the active clip live on the right canvas. Idle frame 1 remains the unit's base sprite.
+- **3D viewport & `.glb` import**: switch to the **3D View / .glb** tab to inspect the current unit's 2D pixels as 3D voxels or import any `.glb` model with **Top-down** (orthographic), **3/4 Ortho**, and **Free Orbit** (perspective) camera presets. Imported `.glb` files are centered/scaled to fit a 2-unit box on the ground and evaluated by the **Budget Meter** against TankMech's import caps (max **8,000 triangles**, max **1 texture**, max **256×256**, max **4 animation clips** / **24 frames per clip**, **0 skins**, **0 morph targets**, and no `KHR_draco_mesh_compression`, `EXT_meshopt_compression`, or `KHR_texture_basisu` compression extensions or unsupported `extensionsRequired`). Over-budget models still load so you can inspect every violation.
+- **Take picture for 2D / clip capture**: click **Take picture for 2D** to render a transparent snapshot from the active 3D camera into the active unit's current clip frame and layer (undoable). For animated `.glb` models, select a clip, scrub poses, pick a frame count (`1..24`), and click **Capture clip to 2D** to sample evenly spaced frames directly into the active editor clip.
 - **A preserved 3D source**: the painted pixels are also written as a voxel model, so the 3D origin is kept even though the game draws the 2D frame.
 - **A unit type** (`infantry`, `tank`, `turret`, `building`, `guardian`, `misc`) for organizing units in the project. Selecting `infantry`, `tank`, or `turret` pre-selects the matching archetype unless the user has manually chosen a custom archetype.
 - **A unit** that reuses an existing archetype's stats (`scout`, `infantry`, `tank`, `artillery`, `turret`). The editor changes how a kind looks, not how it plays; new stats and new weapon kinds stay code (a later milestone).
@@ -19,11 +24,16 @@ A multi-unit project (up to 60 units per export), where each unit has:
 The export is a `content` mod. The envelope is `mod.json` (its `id` is the slugified project name and `content.units` lists all unit ids); the body has four files per unit:
 
 ```text
-content/models/<id>.json   { schemaVersion, id, parts: [{ kind: "voxels", cells: [{x,y,z}] }] }
-content/assets/<id>.json   { schemaVersion, key, kind: "image", file, displayWidth, angleOffset, model? }
-content/units/<id>.json    { schemaVersion, id, name, type, base: <archetype>, asset: <key> }
-assets/<id>.png            the 2D frame (a data URL in the package's file map)
+content/models/<id>.json      { schemaVersion, id, parts: [{ kind: "voxels", cells: [{x,y,z}] }] }
+content/assets/<id>.json      { schemaVersion, key, kind: "image", file, displayWidth, angleOffset, model?, paint, trim?, animations? }
+content/units/<id>.json       { schemaVersion, id, name, type, base: <archetype>, asset: <key> }
+assets/<id>.png               the 2D body frame (a data URL in the package's file map)
+content/assets/<id>-trim.json optional untinted trim asset (paint: "fixed") when the trim layer has pixels
+assets/<id>-trim.png          optional untinted 2D trim frame (data URL)
+assets/<id>-<clip>-<i>.png    optional animation frame PNGs (data URLs) for idle (>1 frame) and/or move (>0 frames)
 ```
+
+When a unit has animation frames (`idle.frames.length > 1` or `move.frames.length > 0`), `content/assets/<id>.json` includes an `animations` map containing `{ frames: ["assets/<id>-<clip>-0.png", ...], fps }` for each active clip (`idle` when >1 frame, `move` when >0 frames). Single-frame units omit `animations`. Total exported files across the package must not exceed 256.
 
 `displayWidth` is the on-screen width in world units; `angleOffset` (radians) turns art whose default facing is not +x. The host re-validates the whole package (`src/content/package.ts` in the core repo) before storing it, so a malformed package is rejected with the failing field named. The game resolves the package at load and draws the unit's frame through its normal sprite path, falling back to the gray placeholder if the art is missing.
 
@@ -70,18 +80,22 @@ Then point the game's Mods screen at this repository, or load `index.html` as th
 Run the unit tests with:
 
 ```text
-node --test tm-frames.test.js project.test.js painter.test.js
+node --test tm-frames.test.js project.test.js painter.test.js glb-budget.test.js
 ```
 
 ## Layout
 
 ```text
 mod.json           Manifest the game reads to install and launch the tool
-index.html         The tool UI (header, project/unit/color/tool sidebar, grid + preview canvases)
+index.html         The tool UI (header, project/unit/color/tool sidebar, 2D + 3D tabs)
 project.js         Pure project/unit data model, validation, resize, serialization, package builder
 painter.js         2D pixel ops (line, rect, floodFill, history), grid canvas drawing, and pointer tools
 preview.js         Placement preview canvas (transparent offscreen sprite) and PNG export helpers
-editor.js          Handshake, DOM wiring, unit list, Save/Open project, PNG import, package/.tmframes export
+glb-budget.js      Pure `.glb` v2 header parser and budget evaluator (no DOM / Three.js dependency)
+glb-budget.test.js Node tests for `.glb` header parsing and budget cap checks
+viewport3d.js      Three.js 3D viewport, voxel preview, `.glb` loader, animation scrub, and 2D capture
+editor.js          Handshake, DOM wiring, unit list, Save/Open project, PNG/.glb import, package/.tmframes export
+vendor/three/      Vendored Three.js 0.187.0 (MIT, see `vendor/three/LICENSE`)
 tm-frames.js       Bounded `.tmframes` container writer
 tm-frames.test.js  Node tests for the container writer
 project.test.js    Node tests for project model, resize, legacy compat, serialization, and package builder
@@ -90,4 +104,4 @@ painter.test.js    Node tests for line, rect, floodFill, and undo/redo history
 
 ## License
 
-Unlicensed for now; TankMech's project license decision is still open. Do not copy AirMech art or assets.
+Unlicensed for now; TankMech's project license decision is still open. Do not copy AirMech art or assets. Vendored Three.js 0.187.0 under `vendor/three/` is licensed under the MIT License (`vendor/three/LICENSE`).

@@ -42,6 +42,10 @@
   const widthEl = document.getElementById('width');
   const angleEl = document.getElementById('angle');
   const facingEl = document.getElementById('facing');
+  const paintModeEl = document.getElementById('paint-mode');
+  const paintWarningEl = document.getElementById('paint-warning');
+  const previewTeamEl = document.getElementById('preview-team');
+  const previewTeamCustomEl = document.getElementById('preview-team-custom');
 
   const colorPickerEl = document.getElementById('color-picker');
   const colorHexEl = document.getElementById('color-hex');
@@ -51,13 +55,313 @@
   const importPngBtn = document.getElementById('import-png');
   const importPngInput = document.getElementById('import-png-input');
 
+  const frameListEl = document.getElementById('frame-list');
+  const frameAddBtn = document.getElementById('frame-add');
+  const frameDupBtn = document.getElementById('frame-dup');
+  const frameDelBtn = document.getElementById('frame-del');
+  const clipFpsEl = document.getElementById('clip-fps');
+  const onionToggleBtn = document.getElementById('onion-toggle');
+  const animPlayBtn = document.getElementById('anim-play');
+
+  const tab2dBtn = document.getElementById('tab-2d');
+  const tab3dBtn = document.getElementById('tab-3d');
+  const stage2dEl = document.getElementById('stage-2d');
+  const stage3dEl = document.getElementById('stage-3d');
+  const animBarEl = document.getElementById('anim-bar');
+  const viewport3dEl = document.getElementById('viewport-3d');
+  const importGlbBtn = document.getElementById('import-glb');
+  const importGlbInput = document.getElementById('import-glb-input');
+  const showVoxels3dBtn = document.getElementById('show-voxels-3d');
+  const capture2dBtn = document.getElementById('capture-2d');
+  const glbAnimSectionEl = document.getElementById('glb-anim-section');
+  const glbClipEl = document.getElementById('glb-clip');
+  const glbScrubEl = document.getElementById('glb-scrub');
+  const glbCaptureFramesEl = document.getElementById('glb-capture-frames');
+  const glbCaptureClipBtn = document.getElementById('glb-capture-clip');
+  const glbBudgetEl = document.getElementById('glb-budget');
+
+  let activeMode = '2d';
+  let viewport3d = null;
+  let viewport3dError = null;
+  let hasGlbLoaded = false;
+
   let project = projectApi.createProject();
   let activeIndex = 0;
   let typeFilter = 'all';
   let unitCounter = project.units.length;
   let activeColor = projectApi.DEFAULT_PIXEL_COLOR;
+  let activeLayer = 'body';
+  let activeClip = 'idle';
+  let activeFrameIndex = 0;
+  let onionEnabled = false;
+  let isPlaying = false;
+  let playRafId = null;
+  let playLastTime = 0;
+  let playAccum = 0;
+  let playFrameIndex = 0;
+  let previewTeamId = 'green';
+  let previewTeamCustomColor = '#4f9d69';
 
   const histories = new WeakMap();
+
+  function ensureClips(unit) {
+    if (!unit.clips || typeof unit.clips !== 'object') {
+      unit.clips = {
+        idle: { fps: 6, frames: [unit.pixels instanceof Map ? unit.pixels : new Map()] },
+        move: { fps: 8, frames: [] },
+      };
+    }
+    if (!unit.clips.idle || !Array.isArray(unit.clips.idle.frames) || unit.clips.idle.frames.length === 0) {
+      unit.clips.idle = { fps: 6, frames: [unit.pixels instanceof Map ? unit.pixels : new Map()] };
+    }
+    if (!unit.clips.move || !Array.isArray(unit.clips.move.frames)) {
+      unit.clips.move = { fps: 8, frames: [] };
+    }
+    unit.pixels = unit.clips.idle.frames[0];
+    return unit.clips;
+  }
+
+  function cloneClips(clips) {
+    const out = {};
+    for (const name of projectApi.CLIP_NAMES) {
+      const clip = clips && clips[name] ? clips[name] : { fps: name === 'idle' ? 6 : 8, frames: [] };
+      out[name] = {
+        fps: clip.fps,
+        frames: Array.isArray(clip.frames) ? clip.frames.map((frame) => new Map(frame)) : [],
+      };
+    }
+    return out;
+  }
+
+  function currentClip(unit) {
+    return ensureClips(unit)[activeClip] || unit.clips.idle;
+  }
+
+  function clampActiveFrameIndex(unit) {
+    const clip = currentClip(unit);
+    if (clip.frames.length === 0) {
+      activeFrameIndex = 0;
+    } else if (activeFrameIndex >= clip.frames.length) {
+      activeFrameIndex = clip.frames.length - 1;
+    } else if (activeFrameIndex < 0) {
+      activeFrameIndex = 0;
+    }
+    return activeFrameIndex;
+  }
+
+  function activeFramePixels(unit) {
+    const clip = currentClip(unit);
+    if (clip.frames.length === 0) return null;
+    const idx = clampActiveFrameIndex(unit);
+    return clip.frames[idx];
+  }
+
+  function activeLayerPixels(unit) {
+    if (activeLayer === 'trim') {
+      if (!(unit.trimPixels instanceof Map)) unit.trimPixels = new Map();
+      return unit.trimPixels;
+    }
+    return activeFramePixels(unit) || new Map();
+  }
+
+  function setActiveLayerPixels(unit, map) {
+    if (activeLayer === 'trim') {
+      unit.trimPixels = map;
+      return;
+    }
+    const clip = currentClip(unit);
+    if (clip.frames.length === 0) return;
+    const idx = clampActiveFrameIndex(unit);
+    clip.frames[idx] = map;
+    if (activeClip === 'idle' && idx === 0) {
+      unit.pixels = map;
+    }
+  }
+
+  function selectedTeamColor() {
+    if (previewTeamId === 'custom') {
+      return previewTeamCustomColor;
+    }
+    const entry = projectApi.TEAM_PREVIEW_PALETTE.find((item) => item.id === previewTeamId);
+    return entry ? entry.hex : null;
+  }
+
+  function syncPaintWarning() {
+    if (!paintWarningEl) return;
+    const unit = activeUnit();
+    const show =
+      unit.paint === 'team' &&
+      projectApi.analyzePaintSaturation(unit.pixels).isSaturated;
+    paintWarningEl.hidden = !show;
+  }
+
+  function syncOnionSkin(unit) {
+    if (onionEnabled && activeLayer === 'body') {
+      const clip = currentClip(unit);
+      const idx = clampActiveFrameIndex(unit);
+      if (idx > 0 && clip.frames[idx - 1]) {
+        painter.setOnionPixels(clip.frames[idx - 1], 0.25);
+        return;
+      }
+    }
+    painter.setOnionPixels(null);
+  }
+
+  function syncLayerPainter(unit) {
+    const bodyFrame = activeFramePixels(unit) || unit.pixels;
+    painter.setGridSize(unit.gridSize);
+    painter.setPixels(activeLayerPixels(unit));
+    if (activeLayer === 'trim') {
+      painter.setReferencePixels(bodyFrame, 0.35, 'under');
+    } else {
+      painter.setReferencePixels(unit.trimPixels, 0.75, 'over');
+    }
+    syncOnionSkin(unit);
+  }
+
+  function syncAnimBar() {
+    const unit = activeUnit();
+    const clips = ensureClips(unit);
+    const clip = currentClip(unit);
+    const idx = clampActiveFrameIndex(unit);
+
+    for (const button of document.querySelectorAll('.anim-bar button[data-clip]')) {
+      const clipName = button.dataset.clip;
+      const count = clips[clipName] ? clips[clipName].frames.length : 0;
+      const label = clipName === 'idle' ? 'Idle' : 'Move';
+      button.textContent = `${label} (${count})`;
+      button.classList.toggle('active', clipName === activeClip);
+    }
+
+    if (frameListEl) {
+      frameListEl.innerHTML = '';
+      if (clip.frames.length === 0) {
+        const hint = document.createElement('span');
+        hint.className = 'frame-hint';
+        hint.textContent = 'No move frames yet — click + Frame to start';
+        frameListEl.append(hint);
+      } else {
+        for (let i = 0; i < clip.frames.length; i++) {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = i === idx ? 'frame-btn active' : 'frame-btn';
+          btn.textContent = String(i + 1);
+          btn.addEventListener('click', () => {
+            if (activeFrameIndex === i) return;
+            activeFrameIndex = i;
+            syncLayerPainter(activeUnit());
+            syncAnimBar();
+            renderPreview();
+          });
+          frameListEl.append(btn);
+        }
+      }
+    }
+
+    if (clipFpsEl) {
+      clipFpsEl.value = String(clip.fps);
+    }
+    if (frameAddBtn) {
+      frameAddBtn.disabled = clip.frames.length >= projectApi.MAX_FRAMES_PER_CLIP;
+    }
+    if (frameDupBtn) {
+      frameDupBtn.disabled = clip.frames.length >= projectApi.MAX_FRAMES_PER_CLIP;
+    }
+    if (frameDelBtn) {
+      frameDelBtn.disabled = activeClip === 'idle' ? clip.frames.length <= 1 : clip.frames.length === 0;
+    }
+    if (onionToggleBtn) {
+      onionToggleBtn.classList.toggle('active', onionEnabled);
+    }
+    if (animPlayBtn) {
+      animPlayBtn.disabled = clip.frames.length < 2 && !isPlaying;
+      animPlayBtn.textContent = isPlaying ? 'Pause' : 'Play';
+      animPlayBtn.classList.toggle('active', isPlaying);
+    }
+  }
+
+  function stopPlayback() {
+    if (playRafId !== null) {
+      cancelAnimationFrame(playRafId);
+      playRafId = null;
+    }
+    isPlaying = false;
+    playAccum = 0;
+    playLastTime = 0;
+    if (animPlayBtn) {
+      animPlayBtn.textContent = 'Play';
+      animPlayBtn.classList.remove('active');
+    }
+    renderPreview();
+    syncAnimBar();
+  }
+
+  function startPlayback() {
+    const unit = activeUnit();
+    const clip = currentClip(unit);
+    if (clip.frames.length < 2) {
+      setStatus('add at least 2 frames to preview animation');
+      return;
+    }
+    if (playRafId !== null) {
+      cancelAnimationFrame(playRafId);
+      playRafId = null;
+    }
+    isPlaying = true;
+    playFrameIndex = 0;
+    playAccum = 0;
+    playLastTime = performance.now();
+    syncAnimBar();
+    renderPreview();
+
+    const tick = (now) => {
+      if (!isPlaying) return;
+      const curUnit = activeUnit();
+      const curClip = currentClip(curUnit);
+      if (curClip.frames.length < 2) {
+        stopPlayback();
+        return;
+      }
+      const dt = Math.max(0, now - playLastTime);
+      playLastTime = now;
+      playAccum += dt;
+      const frameMs = 1000 / Math.max(projectApi.MIN_FPS, Math.min(projectApi.MAX_FPS, curClip.fps));
+      if (playAccum >= frameMs) {
+        const steps = Math.floor(playAccum / frameMs);
+        playAccum -= steps * frameMs;
+        playFrameIndex = (playFrameIndex + steps) % curClip.frames.length;
+        renderPreview();
+      }
+      playRafId = requestAnimationFrame(tick);
+    };
+    playRafId = requestAnimationFrame(tick);
+  }
+
+  function syncLayerButtons() {
+    for (const button of document.querySelectorAll('.tools button[data-layer]')) {
+      button.classList.toggle('active', button.dataset.layer === activeLayer);
+    }
+  }
+
+  function populatePreviewTeamSelect() {
+    if (!previewTeamEl) return;
+    previewTeamEl.innerHTML = '';
+    for (const entry of projectApi.TEAM_PREVIEW_PALETTE) {
+      const opt = document.createElement('option');
+      opt.value = entry.id;
+      opt.textContent = entry.label;
+      previewTeamEl.append(opt);
+    }
+    const customOpt = document.createElement('option');
+    customOpt.value = 'custom';
+    customOpt.textContent = 'Custom…';
+    previewTeamEl.append(customOpt);
+    previewTeamEl.value = previewTeamId;
+    if (previewTeamCustomEl) {
+      previewTeamCustomEl.value = previewTeamCustomColor;
+      previewTeamCustomEl.hidden = previewTeamId !== 'custom';
+    }
+  }
 
   function unitHistory(unit) {
     let history = histories.get(unit);
@@ -69,9 +373,12 @@
   }
 
   function snapshotUnit(unit) {
+    const clips = ensureClips(unit);
     return {
       gridSize: unit.gridSize,
       pixels: new Map(unit.pixels),
+      trimPixels: unit.trimPixels instanceof Map ? new Map(unit.trimPixels) : new Map(),
+      clips: cloneClips(clips),
     };
   }
 
@@ -88,11 +395,23 @@
 
   function applySnapshot(unit, snapshot) {
     unit.gridSize = snapshot.gridSize;
-    unit.pixels = new Map(snapshot.pixels);
+    if (snapshot.clips && typeof snapshot.clips === 'object') {
+      unit.clips = cloneClips(snapshot.clips);
+      unit.pixels = unit.clips.idle.frames[0];
+    } else {
+      unit.pixels = new Map(snapshot.pixels);
+      unit.clips = {
+        idle: { fps: 6, frames: [unit.pixels] },
+        move: { fps: 8, frames: [] },
+      };
+    }
+    unit.trimPixels = snapshot.trimPixels instanceof Map ? new Map(snapshot.trimPixels) : new Map();
     if (gridSizeEl) gridSizeEl.value = String(unit.gridSize);
-    painter.setGridSize(unit.gridSize);
-    painter.setPixels(unit.pixels);
+    clampActiveFrameIndex(unit);
+    syncLayerPainter(unit);
+    syncAnimBar();
     renderPreview();
+    syncPaintWarning();
     syncHistoryButtons();
   }
 
@@ -116,6 +435,7 @@
     },
     onChange: () => {
       renderPreview();
+      syncPaintWarning();
       syncHistoryButtons();
     },
     onPickColor: (hex) => {
@@ -158,16 +478,28 @@
 
   function renderPreview() {
     const unit = activeUnit();
-    previewApi.drawPreview(preview, unit.pixels, {
+    const clip = currentClip(unit);
+    let sourcePixels = unit.pixels;
+    if (isPlaying && clip.frames.length > 0) {
+      sourcePixels = clip.frames[playFrameIndex % clip.frames.length] || unit.pixels;
+    } else {
+      sourcePixels = activeFramePixels(unit) || unit.pixels;
+    }
+    previewApi.drawPreview(preview, sourcePixels, {
       gridSize: unit.gridSize,
       displayWidth: unit.displayWidth,
       angleOffsetDeg: unit.angleOffset,
       facingDeg: Number(facingEl?.value) || 0,
+      paint: unit.paint,
+      teamColor: selectedTeamColor(),
+      trimPixels: unit.trimPixels,
     });
   }
 
   function syncUnitFields() {
     const unit = activeUnit();
+    ensureClips(unit);
+    clampActiveFrameIndex(unit);
     if (projectNameEl) projectNameEl.value = project.name;
     if (nameEl) nameEl.value = unit.name;
     if (typeEl) typeEl.value = unit.type;
@@ -175,9 +507,12 @@
     if (gridSizeEl) gridSizeEl.value = String(unit.gridSize);
     if (widthEl) widthEl.value = String(unit.displayWidth);
     if (angleEl) angleEl.value = String(unit.angleOffset);
-    painter.setGridSize(unit.gridSize);
-    painter.setPixels(unit.pixels);
+    if (paintModeEl) paintModeEl.value = unit.paint;
+    syncLayerButtons();
+    syncLayerPainter(unit);
+    syncAnimBar();
     renderPreview();
+    syncPaintWarning();
     syncHistoryButtons();
   }
 
@@ -214,7 +549,10 @@
 
         item.append(nameSpan, badge);
         item.addEventListener('click', () => {
+          stopPlayback();
           activeIndex = index;
+          activeClip = 'idle';
+          activeFrameIndex = 0;
           renderUnitList();
           syncUnitFields();
         });
@@ -326,8 +664,11 @@
     try {
       const text = await file.text();
       const loaded = projectApi.deserializeProject(text);
+      stopPlayback();
       project = loaded;
       activeIndex = 0;
+      activeClip = 'idle';
+      activeFrameIndex = 0;
       typeFilter = 'all';
       unitCounter = project.units.length;
       if (unitFilterEl) unitFilterEl.value = 'all';
@@ -358,8 +699,11 @@
     unitCounter++;
     const name = uniqueUnitName(`${typeLabel} ${unitCounter}`);
     const nextUnit = projectApi.createUnit({ name, type: defaultType });
+    stopPlayback();
     project.units.push(nextUnit);
     activeIndex = project.units.length - 1;
+    activeClip = 'idle';
+    activeFrameIndex = 0;
     renderUnitList();
     syncUnitFields();
     setStatus(`added ${nextUnit.name}`);
@@ -373,8 +717,11 @@
     const source = activeUnit();
     const name = uniqueUnitName(`${source.name.trim() || 'Unit'} Copy`);
     const copy = projectApi.duplicateUnit(source, name);
+    stopPlayback();
     project.units.splice(activeIndex + 1, 0, copy);
     activeIndex = activeIndex + 1;
+    activeClip = 'idle';
+    activeFrameIndex = 0;
     renderUnitList();
     syncUnitFields();
     setStatus(`duplicated ${source.name}`);
@@ -388,10 +735,13 @@
     const target = activeUnit();
     const confirmed = window.confirm(`Delete unit "${target.name}"?`);
     if (!confirmed) return;
+    stopPlayback();
     project.units.splice(activeIndex, 1);
     if (activeIndex >= project.units.length) {
       activeIndex = project.units.length - 1;
     }
+    activeClip = 'idle';
+    activeFrameIndex = 0;
     renderUnitList();
     syncUnitFields();
     setStatus(`deleted ${target.name}`);
@@ -420,12 +770,15 @@
     const nextSize = Number(gridSizeEl.value);
     if (!projectApi.GRID_SIZES.includes(nextSize) || nextSize === unit.gridSize) return;
     pushHistory(unit);
-    const remapped = projectApi.resizeUnitGrid(unit, nextSize);
+    const resized = projectApi.resizeUnitAllFrames(unit, nextSize);
+    unit.clips = resized.clips;
+    unit.pixels = resized.pixels;
+    unit.trimPixels = resized.trimPixels;
     unit.gridSize = nextSize;
-    unit.pixels = remapped;
-    painter.setGridSize(nextSize);
-    painter.setPixels(unit.pixels);
+    syncLayerPainter(unit);
+    syncAnimBar();
     renderPreview();
+    syncPaintWarning();
     setStatus(`resized grid to ${nextSize}×${nextSize}`);
   });
 
@@ -441,6 +794,39 @@
   });
 
   facingEl?.addEventListener('input', renderPreview);
+
+  paintModeEl?.addEventListener('change', () => {
+    const nextMode = projectApi.PAINT_MODES.includes(paintModeEl.value) ? paintModeEl.value : 'team';
+    activeUnit().paint = nextMode;
+    renderPreview();
+    syncPaintWarning();
+  });
+
+  previewTeamEl?.addEventListener('change', () => {
+    previewTeamId = previewTeamEl.value || 'green';
+    if (previewTeamCustomEl) {
+      previewTeamCustomEl.hidden = previewTeamId !== 'custom';
+    }
+    renderPreview();
+  });
+
+  previewTeamCustomEl?.addEventListener('input', () => {
+    const normalized = projectApi.normalizeHexColor(previewTeamCustomEl.value);
+    if (!normalized) return;
+    previewTeamCustomColor = normalized;
+    renderPreview();
+  });
+
+  for (const button of document.querySelectorAll('.tools button[data-layer]')) {
+    button.addEventListener('click', () => {
+      const nextLayer = button.dataset.layer === 'trim' ? 'trim' : 'body';
+      if (nextLayer === activeLayer) return;
+      activeLayer = nextLayer;
+      syncLayerButtons();
+      syncLayerPainter(activeUnit());
+      setStatus(activeLayer === 'trim' ? 'editing trim layer (untinted)' : 'editing body layer');
+    });
+  }
 
   // --- color palette, tools, history, clear & PNG import ------------------------------------
 
@@ -469,12 +855,14 @@
 
   clearBtn?.addEventListener('click', () => {
     const unit = activeUnit();
-    if (unit.pixels.size === 0) return;
+    const layer = activeLayerPixels(unit);
+    if (layer.size === 0) return;
     pushHistory(unit);
-    unit.pixels = new Map();
-    painter.setPixels(unit.pixels);
+    setActiveLayerPixels(unit, new Map());
+    syncLayerPainter(unit);
     renderPreview();
-    setStatus('cleared frame');
+    syncPaintWarning();
+    setStatus(activeLayer === 'trim' ? 'cleared trim layer' : 'cleared body layer');
   });
 
   importPngBtn?.addEventListener('click', () => {
@@ -510,11 +898,12 @@
         }
       }
       pushHistory(unit);
-      unit.pixels = imported;
-      painter.setPixels(unit.pixels);
+      setActiveLayerPixels(unit, imported);
+      syncLayerPainter(unit);
       renderPreview();
-      setStatus(`imported ${file.name} (${imported.size} pixels)`);
-      log(`imported PNG ${file.name} onto ${size}x${size} (${imported.size} pixels)`);
+      syncPaintWarning();
+      setStatus(`imported ${file.name} onto ${activeLayer} (${imported.size} pixels)`);
+      log(`imported PNG ${file.name} onto ${activeLayer} ${size}x${size} (${imported.size} pixels)`);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       setStatus(`import failed: ${message}`, true);
@@ -544,6 +933,392 @@
     }
   });
 
+  // --- animation strip controls -------------------------------------------------------------
+
+  for (const button of document.querySelectorAll('.anim-bar button[data-clip]')) {
+    button.addEventListener('click', () => {
+      const nextClip = button.dataset.clip === 'move' ? 'move' : 'idle';
+      if (nextClip === activeClip) return;
+      stopPlayback();
+      activeClip = nextClip;
+      activeFrameIndex = 0;
+      syncLayerPainter(activeUnit());
+      syncAnimBar();
+      renderPreview();
+    });
+  }
+
+  frameAddBtn?.addEventListener('click', () => {
+    const unit = activeUnit();
+    const clip = currentClip(unit);
+    if (clip.frames.length >= projectApi.MAX_FRAMES_PER_CLIP) {
+      setStatus(`maximum ${projectApi.MAX_FRAMES_PER_CLIP} frames per clip`, true);
+      return;
+    }
+    pushHistory(unit);
+    clip.frames.push(new Map());
+    activeFrameIndex = clip.frames.length - 1;
+    syncLayerPainter(unit);
+    syncAnimBar();
+    renderPreview();
+    setStatus(`added ${activeClip} frame ${activeFrameIndex + 1}`);
+  });
+
+  frameDupBtn?.addEventListener('click', () => {
+    const unit = activeUnit();
+    const clips = ensureClips(unit);
+    const clip = clips[activeClip];
+    if (clip.frames.length >= projectApi.MAX_FRAMES_PER_CLIP) {
+      setStatus(`maximum ${projectApi.MAX_FRAMES_PER_CLIP} frames per clip`, true);
+      return;
+    }
+    pushHistory(unit);
+    if (clip.frames.length === 0) {
+      // One-click start for Move clip: duplicate Idle frame 1
+      clip.frames.push(new Map(clips.idle.frames[0]));
+      activeFrameIndex = 0;
+    } else {
+      const idx = clampActiveFrameIndex(unit);
+      clip.frames.splice(idx + 1, 0, new Map(clip.frames[idx]));
+      activeFrameIndex = idx + 1;
+    }
+    syncLayerPainter(unit);
+    syncAnimBar();
+    renderPreview();
+    setStatus(`duplicated to ${activeClip} frame ${activeFrameIndex + 1}`);
+  });
+
+  frameDelBtn?.addEventListener('click', () => {
+    const unit = activeUnit();
+    const clip = currentClip(unit);
+    const minFrames = activeClip === 'idle' ? 1 : 0;
+    if (clip.frames.length <= minFrames) return;
+    stopPlayback();
+    pushHistory(unit);
+    const idx = clampActiveFrameIndex(unit);
+    clip.frames.splice(idx, 1);
+    if (activeClip === 'idle') {
+      unit.pixels = clip.frames[0];
+    }
+    clampActiveFrameIndex(unit);
+    syncLayerPainter(unit);
+    syncAnimBar();
+    renderPreview();
+    syncPaintWarning();
+    setStatus(`deleted ${activeClip} frame ${idx + 1}`);
+  });
+
+  clipFpsEl?.addEventListener('input', () => {
+    const unit = activeUnit();
+    const clip = currentClip(unit);
+    const raw = Number(clipFpsEl.value);
+    if (!Number.isFinite(raw)) return;
+    clip.fps = Math.min(projectApi.MAX_FPS, Math.max(projectApi.MIN_FPS, Math.round(raw)));
+  });
+
+  onionToggleBtn?.addEventListener('click', () => {
+    onionEnabled = !onionEnabled;
+    syncOnionSkin(activeUnit());
+    syncAnimBar();
+  });
+
+  animPlayBtn?.addEventListener('click', () => {
+    if (isPlaying) {
+      stopPlayback();
+    } else {
+      startPlayback();
+    }
+  });
+
+  // --- 3D viewport & .glb import ------------------------------------------------------------
+
+  function showViewport3dError(message) {
+    viewport3dError = message;
+    if (!viewport3dEl) return;
+    viewport3dEl.innerHTML = '';
+    const msg = document.createElement('p');
+    msg.className = 'viewport-3d-error';
+    msg.textContent = `3D viewport unavailable: ${message}`;
+    viewport3dEl.append(msg);
+  }
+
+  function ensureViewport3d() {
+    if (viewport3d) return viewport3d;
+    if (viewport3dError) return null;
+    const api = window.TankMechEditor && window.TankMechEditor.viewport3d;
+    if (!api || typeof api.createViewport3D !== 'function') {
+      return null;
+    }
+    try {
+      viewport3d = api.createViewport3D(viewport3dEl);
+      viewport3d.resize();
+      if (!hasGlbLoaded) {
+        const unit = activeUnit();
+        viewport3d.showUnitVoxels(activeFramePixels(unit) || unit.pixels, unit.gridSize);
+      }
+      return viewport3d;
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      showViewport3dError(message);
+      setStatus(`3D viewport unavailable: ${message}`, true);
+      return null;
+    }
+  }
+
+  function setMode(mode) {
+    const next = mode === '3d' ? '3d' : '2d';
+    if (next === activeMode && (next === '2d' || viewport3d)) return;
+    activeMode = next;
+    const is3d = activeMode === '3d';
+
+    if (tab2dBtn) tab2dBtn.classList.toggle('active', !is3d);
+    if (tab3dBtn) tab3dBtn.classList.toggle('active', is3d);
+    if (stage2dEl) stage2dEl.hidden = is3d;
+    if (animBarEl) animBarEl.hidden = is3d;
+    if (stage3dEl) stage3dEl.hidden = !is3d;
+
+    if (is3d) {
+      stopPlayback();
+      const vp = ensureViewport3d();
+      if (vp) {
+        vp.setActive(true);
+        if (!hasGlbLoaded) {
+          const unit = activeUnit();
+          vp.showUnitVoxels(activeFramePixels(unit) || unit.pixels, unit.gridSize);
+        }
+      }
+    } else if (viewport3d) {
+      viewport3d.setActive(false);
+    }
+  }
+
+  function renderGlbBudget(result) {
+    if (!glbBudgetEl) return;
+    glbBudgetEl.innerHTML = '';
+
+    const header = document.createElement('div');
+    header.className = 'budget-header';
+    const title = document.createElement('h3');
+    title.textContent = 'Budget Meter';
+    const badge = document.createElement('span');
+    if (!result || !result.budget) {
+      badge.className = 'budget-badge';
+      badge.textContent = 'READY';
+      header.append(title, badge);
+      glbBudgetEl.append(header);
+      const empty = document.createElement('p');
+      empty.className = 'budget-empty';
+      empty.textContent = 'Import a .glb to inspect triangles, textures, clips, skins, morphs, and extensions.';
+      glbBudgetEl.append(empty);
+      return;
+    }
+
+    const { budget, filename } = result;
+    badge.className = budget.ok ? 'budget-badge pass' : 'budget-badge fail';
+    badge.textContent = budget.ok ? 'PASS' : 'OVER BUDGET';
+    header.append(title, badge);
+    glbBudgetEl.append(header);
+
+    if (filename) {
+      const nameNote = document.createElement('p');
+      nameNote.className = 'budget-empty';
+      nameNote.textContent = filename;
+      glbBudgetEl.append(nameNote);
+    }
+
+    for (const meter of budget.meters) {
+      const rowWrap = document.createElement('div');
+      rowWrap.className = 'budget-meter';
+
+      const row = document.createElement('div');
+      row.className = 'budget-meter-row';
+
+      const label = document.createElement('span');
+      label.className = 'budget-meter-label';
+      label.textContent = meter.label;
+
+      const val = document.createElement('span');
+      val.className = meter.ok ? 'budget-meter-val' : 'budget-meter-val fail';
+      val.textContent = `${meter.valueText} ${meter.limitText}`;
+
+      row.append(label, val);
+
+      const bar = document.createElement('div');
+      bar.className = 'budget-bar';
+      const fill = document.createElement('div');
+      fill.className = meter.ok ? 'budget-bar-fill' : 'budget-bar-fill fail';
+      const pct = Math.max(0, Math.min(100, Math.round((meter.ratio || 0) * 100)));
+      fill.style.width = `${pct}%`;
+      bar.append(fill);
+
+      rowWrap.append(row, bar);
+      glbBudgetEl.append(rowWrap);
+    }
+
+    if (budget.issues.length > 0) {
+      const ul = document.createElement('ul');
+      ul.className = 'budget-issues';
+      for (const issue of budget.issues) {
+        const li = document.createElement('li');
+        li.textContent = issue;
+        ul.append(li);
+      }
+      glbBudgetEl.append(ul);
+    }
+  }
+
+  tab2dBtn?.addEventListener('click', () => setMode('2d'));
+  tab3dBtn?.addEventListener('click', () => setMode('3d'));
+
+  window.addEventListener('tankmech:viewport3d-ready', () => {
+    if (activeMode === '3d') {
+      const vp = ensureViewport3d();
+      if (vp) vp.setActive(true);
+    }
+  });
+
+  window.addEventListener('resize', () => {
+    if (activeMode === '3d' && viewport3d) {
+      viewport3d.resize();
+    }
+  });
+
+  for (const button of document.querySelectorAll('.panel-3d button[data-camera]')) {
+    button.addEventListener('click', () => {
+      const preset = button.dataset.camera;
+      for (const other of document.querySelectorAll('.panel-3d button[data-camera]')) {
+        other.classList.toggle('active', other === button);
+      }
+      const vp = ensureViewport3d();
+      if (vp) vp.setCameraPreset(preset);
+    });
+  }
+
+  showVoxels3dBtn?.addEventListener('click', () => {
+    const vp = ensureViewport3d();
+    if (!vp) return;
+    hasGlbLoaded = false;
+    if (glbAnimSectionEl) glbAnimSectionEl.hidden = true;
+    const unit = activeUnit();
+    vp.showUnitVoxels(activeFramePixels(unit) || unit.pixels, unit.gridSize);
+    renderGlbBudget(null);
+    setStatus(`showing 2D voxels for ${unit.name}`);
+  });
+
+  importGlbBtn?.addEventListener('click', () => {
+    if (!importGlbInput) return;
+    importGlbInput.value = '';
+    importGlbInput.click();
+  });
+
+  importGlbInput?.addEventListener('change', async () => {
+    const file = importGlbInput.files?.[0];
+    if (!file) return;
+    const vp = ensureViewport3d();
+    if (!vp) {
+      setStatus('3D viewport is not ready', true);
+      return;
+    }
+    try {
+      const buf = await file.arrayBuffer();
+      const result = await vp.loadGlb(buf, file.name);
+      hasGlbLoaded = true;
+      renderGlbBudget(result);
+
+      if (glbClipEl && glbAnimSectionEl) {
+        glbClipEl.innerHTML = '';
+        if (result.clipNames.length > 0) {
+          for (let i = 0; i < result.clipNames.length; i++) {
+            const opt = document.createElement('option');
+            opt.value = String(i);
+            opt.textContent = result.clipNames[i];
+            glbClipEl.append(opt);
+          }
+          glbAnimSectionEl.hidden = false;
+          if (glbScrubEl) glbScrubEl.value = '0';
+          vp.setGlbClip(0, 0);
+        } else {
+          glbAnimSectionEl.hidden = true;
+        }
+      }
+
+      if (result.budget.ok) {
+        setStatus(`loaded ${file.name} (budget PASS)`);
+      } else {
+        setStatus(`loaded ${file.name} (OVER BUDGET: ${result.budget.issues.length} issue${result.budget.issues.length === 1 ? '' : 's'})`, true);
+      }
+      log(`imported GLB ${file.name} (${result.stats.triangles} tris, budget ${result.budget.ok ? 'PASS' : 'FAIL'})`);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      setStatus(`.glb import failed: ${message}`, true);
+    }
+  });
+
+  glbClipEl?.addEventListener('change', () => {
+    if (!viewport3d || !hasGlbLoaded) return;
+    const idx = Number(glbClipEl.value) || 0;
+    const t = glbScrubEl ? Number(glbScrubEl.value) || 0 : 0;
+    viewport3d.setGlbClip(idx, t);
+  });
+
+  glbScrubEl?.addEventListener('input', () => {
+    if (!viewport3d || !hasGlbLoaded) return;
+    const idx = glbClipEl ? Number(glbClipEl.value) || 0 : 0;
+    const t = Number(glbScrubEl.value) || 0;
+    viewport3d.setGlbClip(idx, t);
+  });
+
+  capture2dBtn?.addEventListener('click', () => {
+    const vp = ensureViewport3d();
+    if (!vp) {
+      setStatus('3D viewport is not ready', true);
+      return;
+    }
+    const unit = activeUnit();
+    const captured = vp.captureToPixels(unit.gridSize);
+    pushHistory(unit);
+    if (activeLayer === 'body' && currentClip(unit).frames.length === 0) {
+      currentClip(unit).frames.push(captured);
+      activeFrameIndex = 0;
+    } else {
+      setActiveLayerPixels(unit, captured);
+    }
+    syncLayerPainter(unit);
+    syncAnimBar();
+    renderPreview();
+    syncPaintWarning();
+    const clipLabel = activeClip === 'idle' ? 'Idle' : 'Move';
+    setStatus(`captured ${captured.size} pixels to 2D (${clipLabel} frame ${activeFrameIndex + 1})`);
+  });
+
+  glbCaptureClipBtn?.addEventListener('click', () => {
+    const vp = ensureViewport3d();
+    if (!vp || !hasGlbLoaded) {
+      setStatus('import a .glb with animation clips first', true);
+      return;
+    }
+    const unit = activeUnit();
+    const clipIndex = glbClipEl ? Number(glbClipEl.value) || 0 : 0;
+    const rawCount = glbCaptureFramesEl ? Number(glbCaptureFramesEl.value) : 6;
+    const frameCount = Math.max(1, Math.min(projectApi.MAX_FRAMES_PER_CLIP, Math.round(rawCount || 6)));
+    if (glbCaptureFramesEl) glbCaptureFramesEl.value = String(frameCount);
+
+    const frames = vp.captureClipToFrames(clipIndex, frameCount, unit.gridSize);
+    pushHistory(unit);
+    const targetClip = currentClip(unit);
+    targetClip.frames = frames;
+    if (activeClip === 'idle' && frames.length > 0) {
+      unit.pixels = frames[0];
+    }
+    activeFrameIndex = 0;
+    syncLayerPainter(unit);
+    syncAnimBar();
+    renderPreview();
+    syncPaintWarning();
+    const clipLabel = activeClip === 'idle' ? 'Idle' : 'Move';
+    setStatus(`captured ${frames.length} frames to 2D (${clipLabel})`);
+  });
+
   // --- exports ------------------------------------------------------------------------------
 
   exportBtn?.addEventListener('click', () => {
@@ -555,12 +1330,36 @@
 
     try {
       const pngByUnitId = {};
+      const trimPngByUnitId = {};
+      const animPngsByUnitId = {};
       for (const unit of project.units) {
         const id = projectApi.slugify(unit.name);
         pngByUnitId[id] = previewApi.frameDataUrl(unit.pixels, grid.width, unit.gridSize);
+        if (unit.trimPixels instanceof Map && unit.trimPixels.size > 0) {
+          trimPngByUnitId[id] = previewApi.frameDataUrl(unit.trimPixels, grid.width, unit.gridSize);
+        }
+        if (projectApi.unitHasAnimation(unit)) {
+          const animEntry = {};
+          if (unit.clips.idle.frames.length > 1) {
+            animEntry.idle = unit.clips.idle.frames.map((frame) =>
+              previewApi.frameDataUrl(frame, grid.width, unit.gridSize)
+            );
+          }
+          if (unit.clips.move.frames.length > 0) {
+            animEntry.move = unit.clips.move.frames.map((frame) =>
+              previewApi.frameDataUrl(frame, grid.width, unit.gridSize)
+            );
+          }
+          animPngsByUnitId[id] = animEntry;
+        }
       }
 
-      const { manifest, files } = projectApi.buildExportPackage(project, pngByUnitId);
+      const { manifest, files } = projectApi.buildExportPackage(
+        project,
+        pngByUnitId,
+        trimPngByUnitId,
+        animPngsByUnitId
+      );
       const requestId = `export-${manifest.id}-${Date.now()}`;
       log(`exporting ${manifest.id} (${project.units.length} unit${project.units.length === 1 ? '' : 's'})`);
       setStatus(`exporting ${manifest.id}…`);
@@ -573,6 +1372,7 @@
 
   frameExportBtn?.addEventListener('click', async () => {
     const unit = activeUnit();
+    const framePixels = activeFramePixels(unit) || unit.pixels;
     const problem = projectApi.validateUnit(unit, { requireCells: true });
     if (problem !== null) {
       setStatus(problem, true);
@@ -581,7 +1381,7 @@
 
     const id = projectApi.slugify(unit.name);
     try {
-      const pngBytes = previewApi.framePngBytes(unit.pixels, unit.gridSize);
+      const pngBytes = previewApi.framePngBytes(framePixels, unit.gridSize);
       const bytes = await window.TankMechTmFrames.encodeTmFrames(
         id,
         pngBytes,
@@ -597,6 +1397,7 @@
     }
   });
 
+  populatePreviewTeamSelect();
   setActiveColor(activeColor);
   renderUnitList();
   syncUnitFields();

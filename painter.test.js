@@ -118,3 +118,61 @@ test('createHistory supports undo, redo, branch truncation, and maxSteps limit',
   assert.equal(history.canUndo(), false);
   assert.equal(history.canRedo(), false);
 });
+
+test('createHistory clones both pixels and trimPixels Maps on object snapshots', () => {
+  const history = createHistory(10);
+  const s0 = {
+    gridSize: 16,
+    pixels: new Map([['1,1', '#ffffff']]),
+    trimPixels: new Map([['2,2', '#45c3b8']]),
+  };
+  history.push(s0);
+
+  // Mutating original maps after push must not affect saved snapshot
+  s0.pixels.set('1,2', '#d0d0d0');
+  s0.trimPixels.set('2,3', '#d04a4a');
+
+  const undone = history.undo(s0);
+  assert.equal(undone.gridSize, 16);
+  assert.deepEqual([...undone.pixels.entries()], [['1,1', '#ffffff']]);
+  assert.deepEqual([...undone.trimPixels.entries()], [['2,2', '#45c3b8']]);
+
+  const redone = history.redo(undone);
+  assert.equal(redone.pixels.size, 2);
+  assert.equal(redone.trimPixels.size, 2);
+});
+
+test('createHistory deep-clones clips snapshots', () => {
+  const history = createHistory(10);
+  const f0 = new Map([['0,0', '#ffffff']]);
+  const f1 = new Map([['1,0', '#d0d0d0']]);
+  const m0 = new Map([['2,0', '#909090']]);
+  const s0 = {
+    gridSize: 16,
+    pixels: f0,
+    trimPixels: new Map(),
+    clips: {
+      idle: { fps: 6, frames: [f0, f1] },
+      move: { fps: 8, frames: [m0] },
+    },
+  };
+  history.push(s0);
+
+  // Mutating original frames and arrays after push must not affect saved snapshot
+  f0.set('0,1', '#46e0b0');
+  f1.clear();
+  s0.clips.move.frames.push(new Map([['3,0', '#505050']]));
+  s0.clips.idle.fps = 12;
+
+  const undone = history.undo(s0);
+  assert.equal(undone.clips.idle.fps, 6);
+  assert.equal(undone.clips.idle.frames.length, 2);
+  assert.deepEqual([...undone.clips.idle.frames[0].entries()], [['0,0', '#ffffff']]);
+  assert.deepEqual([...undone.clips.idle.frames[1].entries()], [['1,0', '#d0d0d0']]);
+  assert.equal(undone.clips.move.frames.length, 1);
+  assert.deepEqual([...undone.clips.move.frames[0].entries()], [['2,0', '#909090']]);
+
+  const redone = history.redo(undone);
+  assert.equal(redone.clips.idle.fps, 12);
+  assert.equal(redone.clips.move.frames.length, 2);
+});

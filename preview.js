@@ -7,8 +7,32 @@
     return Math.min(256, Math.max(1, num));
   }
 
-  function renderPixelsToCanvas(pixels, gridSize) {
+  function multiplyHex(pixelHex, tintHex) {
+    const projectApi = root && root.TankMechEditor && root.TankMechEditor.project;
+    if (projectApi && typeof projectApi.multiplyHex === 'function') {
+      return projectApi.multiplyHex(pixelHex, tintHex);
+    }
+    const cleanP = typeof pixelHex === 'string' ? pixelHex.trim().toLowerCase() : '';
+    const cleanT = typeof tintHex === 'string' ? tintHex.trim().toLowerCase() : '';
+    if (!/^#[0-9a-f]{6}$/.test(cleanP) || !/^#[0-9a-f]{6}$/.test(cleanT)) {
+      return pixelHex;
+    }
+    const r = Math.round((parseInt(cleanP.slice(1, 3), 16) * parseInt(cleanT.slice(1, 3), 16)) / 255);
+    const g = Math.round((parseInt(cleanP.slice(3, 5), 16) * parseInt(cleanT.slice(3, 5), 16)) / 255);
+    const b = Math.round((parseInt(cleanP.slice(5, 7), 16) * parseInt(cleanT.slice(5, 7), 16)) / 255);
+    return `#${r.toString(16).padStart(2, '0')}${g.toString(16).padStart(2, '0')}${b.toString(16).padStart(2, '0')}`;
+  }
+
+  function renderPixelsToCanvas(pixels, gridSize, options) {
     const grid = gridSize || 16;
+    const opts = options && typeof options === 'object' ? options : {};
+    const paint = opts.paint === 'fixed' ? 'fixed' : 'team';
+    const teamColor =
+      typeof opts.teamColor === 'string' && /^#[0-9a-f]{6}$/i.test(opts.teamColor.trim())
+        ? opts.teamColor.trim().toLowerCase()
+        : null;
+    const applyTint = paint === 'team' && teamColor !== null;
+
     const off = document.createElement('canvas');
     off.width = grid;
     off.height = grid;
@@ -16,6 +40,13 @@
     if (octx === null) throw new Error('could not create the sprite canvas');
     if (pixels instanceof Map) {
       for (const [entry, hex] of pixels) {
+        const [x, y] = entry.split(',').map(Number);
+        octx.fillStyle = applyTint ? multiplyHex(hex, teamColor) : hex;
+        octx.fillRect(x, y, 1, 1);
+      }
+    }
+    if (opts.trimPixels instanceof Map && opts.trimPixels.size > 0) {
+      for (const [entry, hex] of opts.trimPixels) {
         const [x, y] = entry.split(',').map(Number);
         octx.fillStyle = hex;
         octx.fillRect(x, y, 1, 1);
@@ -45,7 +76,13 @@
     pctx.stroke();
 
     const gridSize = Number(opts.gridSize) || 16;
-    const source = pixels instanceof Map ? renderPixelsToCanvas(pixels, gridSize) : pixels;
+    const source = pixels instanceof Map
+      ? renderPixelsToCanvas(pixels, gridSize, {
+          paint: opts.paint,
+          teamColor: opts.teamColor,
+          trimPixels: opts.trimPixels,
+        })
+      : pixels;
     if (!source) return;
 
     const displayWidth = clampWidth(opts.displayWidth);
