@@ -1,47 +1,128 @@
 // TankMech Assets Editor — tool-mod entry.
 //
 // Runs inside the host's sandboxed iframe (opaque origin, `allow-scripts allow-downloads`). It has no access to the
-// host page; it announces `ready`, can `log` and `export` through the postMessage protocol, and can download `.tm` files.
+// host page or browser storage; it announces `ready`, can `log` and `export` through the postMessage protocol, and
+// can download `.tmproject.json` and `.tmframes` files.
 //
-// The editor authors ONE representative unit: a 16x16 pixel frame painted on the grid, plus a name, an archetype
-// whose stats are reused, and a display width. Export writes a versioned content package (schemaVersion 1):
-//   content/models/<id>.json   the preserved 3D source (the painted cells as voxels)
-//   content/assets/<id>.json   a reusable image asset pointing at the frame, with placement
-//   content/units/<id>.json    the unit, referencing the archetype and the asset
-//   assets/<id>.png            the exact 2D frame the game renders (transparent, from an offscreen canvas)
-// The host re-validates the whole package (src/content/package.ts); the editor never trusts its own output.
+// Classic scripts share `window.TankMechEditor`:
+//   project.js   pure project/unit model, validation, serialization, package builder
+//   painter.js   2D grid canvas drawing, pure pixel ops, history, pointer tools
+//   preview.js   game placement preview & PNG export helpers
+//   editor.js    handshake, DOM wiring, unit list, Save/Open, PNG import, Export
 (() => {
   'use strict';
 
   const HOST = 'tankmech-host';
   const TOOL = 'tankmech-tool';
 
+  const projectApi = window.TankMechEditor.project;
+  const painterApi = window.TankMechEditor.painter;
+  const previewApi = window.TankMechEditor.preview;
+
   const statusEl = document.getElementById('status');
+  const projectNameEl = document.getElementById('project-name');
+  const saveProjectBtn = document.getElementById('save-project');
+  const openProjectBtn = document.getElementById('open-project');
+  const openProjectInput = document.getElementById('open-project-input');
   const exportBtn = document.getElementById('export');
   const frameExportBtn = document.getElementById('export-frames');
+
+  const unitFilterEl = document.getElementById('unit-filter');
+  const unitListEl = document.getElementById('unit-list');
+  const addUnitBtn = document.getElementById('unit-add');
+  const dupUnitBtn = document.getElementById('unit-duplicate');
+  const delUnitBtn = document.getElementById('unit-delete');
+
   const grid = document.getElementById('grid');
   const preview = document.getElementById('preview');
-  const ctx = grid.getContext('2d');
-  const pctx = preview?.getContext('2d') ?? null;
   const nameEl = document.getElementById('name');
+  const typeEl = document.getElementById('type');
   const baseEl = document.getElementById('base');
+  const gridSizeEl = document.getElementById('grid-size');
   const widthEl = document.getElementById('width');
   const angleEl = document.getElementById('angle');
   const facingEl = document.getElementById('facing');
-  const legacyLayout =
-    preview === null ||
-    nameEl === null ||
-    baseEl === null ||
-    widthEl === null ||
-    angleEl === null ||
-    facingEl === null;
-  if (legacyLayout) document.querySelector('.tools')?.append(exportBtn);
 
-  const GRID = 16;
-  const CELL = grid.width / GRID;
-  const cells = new Set();
-  let brush = 'paint';
-  let counter = 0;
+  const colorPickerEl = document.getElementById('color-picker');
+  const colorHexEl = document.getElementById('color-hex');
+  const undoBtn = document.getElementById('undo');
+  const redoBtn = document.getElementById('redo');
+  const clearBtn = document.getElementById('clear');
+  const importPngBtn = document.getElementById('import-png');
+  const importPngInput = document.getElementById('import-png-input');
+
+  let project = projectApi.createProject();
+  let activeIndex = 0;
+  let typeFilter = 'all';
+  let unitCounter = project.units.length;
+  let activeColor = projectApi.DEFAULT_PIXEL_COLOR;
+
+  const histories = new WeakMap();
+
+  function unitHistory(unit) {
+    let history = histories.get(unit);
+    if (!history) {
+      history = painterApi.createHistory(50);
+      histories.set(unit, history);
+    }
+    return history;
+  }
+
+  function snapshotUnit(unit) {
+    return {
+      gridSize: unit.gridSize,
+      pixels: new Map(unit.pixels),
+    };
+  }
+
+  function syncHistoryButtons() {
+    const history = unitHistory(activeUnit());
+    if (undoBtn) undoBtn.disabled = !history.canUndo();
+    if (redoBtn) redoBtn.disabled = !history.canRedo();
+  }
+
+  function pushHistory(unit) {
+    unitHistory(unit).push(snapshotUnit(unit));
+    syncHistoryButtons();
+  }
+
+  function applySnapshot(unit, snapshot) {
+    unit.gridSize = snapshot.gridSize;
+    unit.pixels = new Map(snapshot.pixels);
+    if (gridSizeEl) gridSizeEl.value = String(unit.gridSize);
+    painter.setGridSize(unit.gridSize);
+    painter.setPixels(unit.pixels);
+    renderPreview();
+    syncHistoryButtons();
+  }
+
+  function setActiveColor(hex) {
+    const normalized = projectApi.normalizeHexColor(hex);
+    if (!normalized) return;
+    activeColor = normalized;
+    painter.setColor(normalized);
+    if (colorPickerEl) colorPickerEl.value = normalized;
+    if (colorHexEl) colorHexEl.textContent = normalized;
+    for (const swatch of document.querySelectorAll('.swatch[data-color]')) {
+      swatch.classList.toggle('active', swatch.dataset.color.toLowerCase() === normalized);
+    }
+  }
+
+  const painter = painterApi.createPainter(grid, {
+    gridSize: projectApi.GRID_SIZE,
+    color: activeColor,
+    onBeforeChange: () => {
+      pushHistory(activeUnit());
+    },
+    onChange: () => {
+      renderPreview();
+      syncHistoryButtons();
+    },
+    onPickColor: (hex) => {
+      setActiveColor(hex);
+      setStatus(`picked ${hex}`);
+    },
+  });
 
   function post(message) {
     window.parent.postMessage(message, '*');
@@ -56,6 +137,146 @@
     post({ source: TOOL, type: 'log', level: 'info', text });
   }
 
+  function activeUnit() {
+    if (activeIndex < 0 || activeIndex >= project.units.length) {
+      activeIndex = 0;
+    }
+    return project.units[activeIndex];
+  }
+
+  function downloadBlob(filename, blob) {
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = filename;
+    link.hidden = true;
+    document.body.append(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  function renderPreview() {
+    const unit = activeUnit();
+    previewApi.drawPreview(preview, unit.pixels, {
+      gridSize: unit.gridSize,
+      displayWidth: unit.displayWidth,
+      angleOffsetDeg: unit.angleOffset,
+      facingDeg: Number(facingEl?.value) || 0,
+    });
+  }
+
+  function syncUnitFields() {
+    const unit = activeUnit();
+    if (projectNameEl) projectNameEl.value = project.name;
+    if (nameEl) nameEl.value = unit.name;
+    if (typeEl) typeEl.value = unit.type;
+    if (baseEl) baseEl.value = unit.base;
+    if (gridSizeEl) gridSizeEl.value = String(unit.gridSize);
+    if (widthEl) widthEl.value = String(unit.displayWidth);
+    if (angleEl) angleEl.value = String(unit.angleOffset);
+    painter.setGridSize(unit.gridSize);
+    painter.setPixels(unit.pixels);
+    renderPreview();
+    syncHistoryButtons();
+  }
+
+  function renderUnitList() {
+    if (!unitListEl) return;
+    unitListEl.innerHTML = '';
+
+    const visible = [];
+    for (let i = 0; i < project.units.length; i++) {
+      const unit = project.units[i];
+      if (typeFilter === 'all' || unit.type === typeFilter) {
+        visible.push({ index: i, unit });
+      }
+    }
+
+    if (visible.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'unit-empty';
+      empty.textContent = 'No units match filter.';
+      unitListEl.append(empty);
+    } else {
+      for (const { index, unit } of visible) {
+        const item = document.createElement('button');
+        item.type = 'button';
+        item.className = index === activeIndex ? 'unit-item active' : 'unit-item';
+
+        const nameSpan = document.createElement('span');
+        nameSpan.className = 'unit-name';
+        nameSpan.textContent = unit.name.trim() || '(unnamed)';
+
+        const badge = document.createElement('span');
+        badge.className = 'unit-badge';
+        badge.textContent = projectApi.UNIT_TYPE_LABELS[unit.type] || unit.type;
+
+        item.append(nameSpan, badge);
+        item.addEventListener('click', () => {
+          activeIndex = index;
+          renderUnitList();
+          syncUnitFields();
+        });
+        unitListEl.append(item);
+      }
+    }
+
+    if (delUnitBtn) delUnitBtn.disabled = project.units.length <= 1;
+    if (addUnitBtn) addUnitBtn.disabled = project.units.length >= projectApi.MAX_UNITS;
+    if (dupUnitBtn) dupUnitBtn.disabled = project.units.length >= projectApi.MAX_UNITS;
+  }
+
+  function uniqueUnitName(baseName) {
+    const used = new Set(project.units.map((u) => projectApi.slugify(u.name)));
+    let candidate = baseName;
+    if (!used.has(projectApi.slugify(candidate))) return candidate;
+    let n = 2;
+    while (n < 9999) {
+      candidate = `${baseName} ${n}`;
+      if (!used.has(projectApi.slugify(candidate))) return candidate;
+      n++;
+    }
+    return `${baseName} ${Date.now()}`;
+  }
+
+  function performUndo() {
+    const unit = activeUnit();
+    const prev = unitHistory(unit).undo(snapshotUnit(unit));
+    if (!prev) return;
+    applySnapshot(unit, prev);
+    setStatus('undid last change');
+  }
+
+  function performRedo() {
+    const unit = activeUnit();
+    const next = unitHistory(unit).redo(snapshotUnit(unit));
+    if (!next) return;
+    applySnapshot(unit, next);
+    setStatus('redid change');
+  }
+
+  function rgbToHex(r, g, b) {
+    return `#${r.toString(16).padStart(2, '0')}${g.toString(16).padStart(2, '0')}${b.toString(16).padStart(2, '0')}`;
+  }
+
+  async function decodeImageFile(file) {
+    if (typeof createImageBitmap === 'function') {
+      return createImageBitmap(file);
+    }
+    const url = URL.createObjectURL(file);
+    try {
+      return await new Promise((resolve, reject) => {
+        const img = new Image();
+        img.onload = () => resolve(img);
+        img.onerror = () => reject(new Error('could not decode image'));
+        img.src = url;
+      });
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+  }
+
   // --- handshake ----------------------------------------------------------------------------
 
   window.addEventListener('message', (event) => {
@@ -66,7 +287,7 @@
         setStatus('host protocol mismatch', true);
         return;
       }
-      setStatus(legacyLayout ? 'ready (older layout; export uses defaults)' : 'ready');
+      setStatus('ready');
       log(`editor ready (game ${data.gameVersion}, capabilities: ${(data.capabilities || []).join(', ')})`);
       post({ source: TOOL, type: 'ready' });
     } else if (data.type === 'result') {
@@ -74,234 +295,300 @@
     }
   });
 
-  // --- painting -----------------------------------------------------------------------------
+  // --- project header controls --------------------------------------------------------------
 
-  function key(x, y) {
-    return `${x},${y}`;
-  }
-
-  function drawGrid() {
-    ctx.fillStyle = '#0e1519';
-    ctx.fillRect(0, 0, grid.width, grid.height);
-    ctx.strokeStyle = '#1c262c';
-    ctx.lineWidth = 1;
-    for (let i = 0; i <= GRID; i++) {
-      ctx.beginPath();
-      ctx.moveTo(i * CELL, 0);
-      ctx.lineTo(i * CELL, grid.height);
-      ctx.moveTo(0, i * CELL);
-      ctx.lineTo(grid.width, i * CELL);
-      ctx.stroke();
-    }
-    ctx.fillStyle = '#46e0b0';
-    for (const entry of cells) {
-      const [x, y] = entry.split(',').map(Number);
-      ctx.fillRect(x * CELL + 1, y * CELL + 1, CELL - 2, CELL - 2);
-    }
-  }
-
-  grid.addEventListener('click', (event) => {
-    const rect = grid.getBoundingClientRect();
-    const x = Math.floor(((event.clientX - rect.left) / rect.width) * GRID);
-    const y = Math.floor(((event.clientY - rect.top) / rect.height) * GRID);
-    if (x < 0 || y < 0 || x >= GRID || y >= GRID) return;
-    const entry = key(x, y);
-    if (brush === 'paint') cells.add(entry);
-    else cells.delete(entry);
-    drawGrid();
-    drawPreview();
+  projectNameEl?.addEventListener('input', () => {
+    project.name = projectNameEl.value;
   });
 
-  for (const button of document.querySelectorAll('.tools button[data-brush], .tools button[data-cell]')) {
+  saveProjectBtn?.addEventListener('click', () => {
+    try {
+      const slug = projectApi.slugify(project.name, 'tankmech-project');
+      const json = JSON.stringify(projectApi.serializeProject(project), null, 2);
+      downloadBlob(`${slug}.tmproject.json`, new Blob([json], { type: 'application/json' }));
+      setStatus(`saved ${slug}.tmproject.json`);
+      log(`saved project ${slug}.tmproject.json (${project.units.length} units)`);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      setStatus(`save failed: ${message}`, true);
+    }
+  });
+
+  openProjectBtn?.addEventListener('click', () => {
+    if (!openProjectInput) return;
+    openProjectInput.value = '';
+    openProjectInput.click();
+  });
+
+  openProjectInput?.addEventListener('change', async () => {
+    const file = openProjectInput.files?.[0];
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const loaded = projectApi.deserializeProject(text);
+      project = loaded;
+      activeIndex = 0;
+      typeFilter = 'all';
+      unitCounter = project.units.length;
+      if (unitFilterEl) unitFilterEl.value = 'all';
+      renderUnitList();
+      syncUnitFields();
+      setStatus(`opened ${file.name} (${project.units.length} unit${project.units.length === 1 ? '' : 's'})`);
+      log(`opened project ${file.name} (${project.units.length} units)`);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      setStatus(`open failed: ${message}`, true);
+    }
+  });
+
+  // --- unit list controls -------------------------------------------------------------------
+
+  unitFilterEl?.addEventListener('change', () => {
+    typeFilter = unitFilterEl.value || 'all';
+    renderUnitList();
+  });
+
+  addUnitBtn?.addEventListener('click', () => {
+    if (project.units.length >= projectApi.MAX_UNITS) {
+      setStatus(`cannot add more than ${projectApi.MAX_UNITS} units`, true);
+      return;
+    }
+    const defaultType = typeFilter !== 'all' ? typeFilter : 'tank';
+    const typeLabel = projectApi.UNIT_TYPE_LABELS[defaultType] || 'Unit';
+    unitCounter++;
+    const name = uniqueUnitName(`${typeLabel} ${unitCounter}`);
+    const nextUnit = projectApi.createUnit({ name, type: defaultType });
+    project.units.push(nextUnit);
+    activeIndex = project.units.length - 1;
+    renderUnitList();
+    syncUnitFields();
+    setStatus(`added ${nextUnit.name}`);
+  });
+
+  dupUnitBtn?.addEventListener('click', () => {
+    if (project.units.length >= projectApi.MAX_UNITS) {
+      setStatus(`cannot add more than ${projectApi.MAX_UNITS} units`, true);
+      return;
+    }
+    const source = activeUnit();
+    const name = uniqueUnitName(`${source.name.trim() || 'Unit'} Copy`);
+    const copy = projectApi.duplicateUnit(source, name);
+    project.units.splice(activeIndex + 1, 0, copy);
+    activeIndex = activeIndex + 1;
+    renderUnitList();
+    syncUnitFields();
+    setStatus(`duplicated ${source.name}`);
+  });
+
+  delUnitBtn?.addEventListener('click', () => {
+    if (project.units.length <= 1) {
+      setStatus('cannot delete the only remaining unit', true);
+      return;
+    }
+    const target = activeUnit();
+    const confirmed = window.confirm(`Delete unit "${target.name}"?`);
+    if (!confirmed) return;
+    project.units.splice(activeIndex, 1);
+    if (activeIndex >= project.units.length) {
+      activeIndex = project.units.length - 1;
+    }
+    renderUnitList();
+    syncUnitFields();
+    setStatus(`deleted ${target.name}`);
+  });
+
+  // --- active unit field controls -----------------------------------------------------------
+
+  nameEl?.addEventListener('input', () => {
+    activeUnit().name = nameEl.value;
+    renderUnitList();
+  });
+
+  typeEl?.addEventListener('change', () => {
+    const unit = activeUnit();
+    projectApi.applyUnitType(unit, typeEl.value);
+    if (baseEl) baseEl.value = unit.base;
+    renderUnitList();
+  });
+
+  baseEl?.addEventListener('change', () => {
+    projectApi.markBaseCustomized(activeUnit(), baseEl.value);
+  });
+
+  gridSizeEl?.addEventListener('change', () => {
+    const unit = activeUnit();
+    const nextSize = Number(gridSizeEl.value);
+    if (!projectApi.GRID_SIZES.includes(nextSize) || nextSize === unit.gridSize) return;
+    pushHistory(unit);
+    const remapped = projectApi.resizeUnitGrid(unit, nextSize);
+    unit.gridSize = nextSize;
+    unit.pixels = remapped;
+    painter.setGridSize(nextSize);
+    painter.setPixels(unit.pixels);
+    renderPreview();
+    setStatus(`resized grid to ${nextSize}×${nextSize}`);
+  });
+
+  widthEl?.addEventListener('input', () => {
+    activeUnit().displayWidth = previewApi.clampWidth(widthEl.value);
+    renderPreview();
+  });
+
+  angleEl?.addEventListener('input', () => {
+    const value = Number(angleEl.value);
+    activeUnit().angleOffset = Number.isFinite(value) ? value : 0;
+    renderPreview();
+  });
+
+  facingEl?.addEventListener('input', renderPreview);
+
+  // --- color palette, tools, history, clear & PNG import ------------------------------------
+
+  colorPickerEl?.addEventListener('input', () => {
+    setActiveColor(colorPickerEl.value);
+  });
+
+  for (const swatch of document.querySelectorAll('.swatch[data-color]')) {
+    swatch.addEventListener('click', () => {
+      setActiveColor(swatch.dataset.color);
+    });
+  }
+
+  for (const button of document.querySelectorAll('.tools button[data-tool]')) {
     button.addEventListener('click', () => {
-      brush = button.dataset.brush ?? (button.dataset.cell === '0' ? 'erase' : 'paint');
-      for (const other of document.querySelectorAll('.tools button[data-brush], .tools button[data-cell]')) {
+      painter.setTool(button.dataset.tool);
+      for (const other of document.querySelectorAll('.tools button[data-tool]')) {
         other.classList.remove('active');
       }
       button.classList.add('active');
     });
   }
 
-  // --- preview (mirrors the game's sprite placement) ----------------------------------------
+  undoBtn?.addEventListener('click', performUndo);
+  redoBtn?.addEventListener('click', performRedo);
 
-  function drawPreview() {
-    if (preview === null || pctx === null) return;
-    const size = preview.width;
-    pctx.clearRect(0, 0, size, size);
-    pctx.fillStyle = '#0b0f12';
-    pctx.fillRect(0, 0, size, size);
-    // A faint ground reference so rotation reads.
-    pctx.strokeStyle = '#1c262c';
-    pctx.beginPath();
-    pctx.moveTo(size / 2, 0);
-    pctx.lineTo(size / 2, size);
-    pctx.moveTo(0, size / 2);
-    pctx.lineTo(size, size / 2);
-    pctx.stroke();
-
-    const displayWidth = clampWidth();
-    const textureWidth = grid.width;
-    const scale = displayWidth / textureWidth; // src/content/placement.ts: spriteScale
-    const zoom = 4; // screen pixels per world unit, so a 36-wide unit is visible
-    const facing = (Number(facingEl.value) || 0) * (Math.PI / 180);
-    const angleOffset = (Number(angleEl.value) || 0) * (Math.PI / 180);
-    const rotation = facing + angleOffset; // spriteRotation
-
-    pctx.save();
-    pctx.translate(size / 2, size / 2);
-    pctx.rotate(rotation);
-    pctx.scale(scale * zoom, scale * zoom);
-    pctx.imageSmoothingEnabled = false;
-    pctx.drawImage(grid, -textureWidth / 2, -textureWidth / 2);
-    pctx.restore();
-  }
-
-  function clampWidth() {
-    const value = Number(widthEl?.value ?? 36);
-    if (!Number.isFinite(value)) return 36;
-    return Math.min(256, Math.max(1, value));
-  }
-
-  for (const input of [widthEl, angleEl, facingEl]) input?.addEventListener('input', drawPreview);
-
-  // --- export -------------------------------------------------------------------------------
-
-  function slugify(text) {
-    const slug = text
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, '-')
-      .replace(/^-+|-+$/g, '')
-      .slice(0, 48);
-    return slug || `unit-${++counter}`;
-  }
-
-  /** The painted cells as a transparent PNG data URL, drawn offscreen so the export has no grid or background. */
-  function frameDataUrl() {
-    const off = document.createElement('canvas');
-    off.width = grid.width;
-    off.height = grid.height;
-    const octx = off.getContext('2d');
-    octx.fillStyle = '#46e0b0';
-    for (const entry of cells) {
-      const [x, y] = entry.split(',').map(Number);
-      octx.fillRect(x * CELL, y * CELL, CELL, CELL);
-    }
-    return off.toDataURL('image/png');
-  }
-
-  function framePngBytes() {
-    const off = document.createElement('canvas');
-    off.width = GRID;
-    off.height = GRID;
-    const octx = off.getContext('2d');
-    if (octx === null) throw new Error('could not create the frame canvas');
-    octx.fillStyle = '#46e0b0';
-    for (const entry of cells) {
-      const [x, y] = entry.split(',').map(Number);
-      octx.fillRect(x, y, 1, 1);
-    }
-    const base64 = off.toDataURL('image/png').split(',')[1];
-    if (!base64) throw new Error('could not encode the painted frame');
-    const binary = atob(base64);
-    const bytes = new Uint8Array(binary.length);
-    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-    return bytes;
-  }
-
-  function downloadTmFrames(id, bytes) {
-    const url = URL.createObjectURL(new Blob([bytes], { type: 'application/octet-stream' }));
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = `${id}.tmframes`;
-    link.hidden = true;
-    document.body.append(link);
-    link.click();
-    link.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-  }
-
-  function validate(id, name, base, displayWidth) {
-    if (!name || name.trim() === '') return 'give the unit a name';
-    if (cells.size === 0) return 'paint at least one cell before exporting';
-    if (!['scout', 'infantry', 'tank', 'artillery', 'turret'].includes(base)) return 'pick a valid archetype';
-    if (!(displayWidth >= 1 && displayWidth <= 256)) return 'display width must be 1..256';
-    if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(id)) return 'the name must slug to a usable id';
-    return null;
-  }
-
-  exportBtn.addEventListener('click', () => {
-    const name = nameEl?.value.trim() ?? 'Custom Tank';
-    const base = baseEl?.value ?? 'tank';
-    const displayWidth = clampWidth();
-    const angleOffset = ((Number(angleEl?.value) || 0) * Math.PI) / 180;
-    const id = slugify(name);
-
-    const problem = validate(id, name, base, displayWidth);
-    if (problem !== null) {
-      setStatus(problem, true);
-      return;
-    }
-
-    const voxels = [...cells].map((entry) => {
-      const [x, y] = entry.split(',').map(Number);
-      return { x, y, z: 0 };
-    });
-    const model = { schemaVersion: 1, id, parts: [{ kind: 'voxels', cells: voxels }] };
-    const asset = {
-      schemaVersion: 1,
-      key: id,
-      kind: 'image',
-      file: `assets/${id}.png`,
-      displayWidth,
-      angleOffset,
-      model: `content/models/${id}.json`,
-    };
-    const unit = { schemaVersion: 1, id, name, base, asset: id };
-    const png = frameDataUrl();
-
-    const files = {
-      [`content/models/${id}.json`]: model,
-      [`content/assets/${id}.json`]: asset,
-      [`content/units/${id}.json`]: unit,
-      [`assets/${id}.png`]: png,
-    };
-    const manifest = {
-      schemaVersion: 1,
-      id,
-      name,
-      version: '0.1.0',
-      author: 'TankMech',
-      description: 'Exported from the TankMech Assets Editor.',
-      minGameVersion: '0.0.0',
-      kind: 'content',
-      content: { units: [id] },
-      files: Object.keys(files).map((path) => {
-        const value = files[path];
-        const size = typeof value === 'string' ? value.length : JSON.stringify(value).length;
-        return { path, size };
-      }),
-    };
-
-    const requestId = `export-${id}-${Date.now()}`;
-    log(`exporting ${id} (${voxels.length} voxels, ${displayWidth} wide)`);
-    setStatus(`exporting ${id}…`);
-    post({ source: TOOL, type: 'export', requestId, manifest, files });
+  clearBtn?.addEventListener('click', () => {
+    const unit = activeUnit();
+    if (unit.pixels.size === 0) return;
+    pushHistory(unit);
+    unit.pixels = new Map();
+    painter.setPixels(unit.pixels);
+    renderPreview();
+    setStatus('cleared frame');
   });
 
-  frameExportBtn?.addEventListener('click', async () => {
-    const name = nameEl?.value.trim() ?? 'Custom Tank';
-    const base = baseEl?.value ?? 'tank';
-    const displayWidth = clampWidth();
-    const id = slugify(name);
-    const problem = validate(id, name, base, displayWidth);
+  importPngBtn?.addEventListener('click', () => {
+    if (!importPngInput) return;
+    importPngInput.value = '';
+    importPngInput.click();
+  });
+
+  importPngInput?.addEventListener('change', async () => {
+    const file = importPngInput.files?.[0];
+    if (!file) return;
+    const unit = activeUnit();
+    const size = unit.gridSize;
+    let source = null;
+    try {
+      source = await decodeImageFile(file);
+      const off = document.createElement('canvas');
+      off.width = size;
+      off.height = size;
+      const octx = off.getContext('2d');
+      if (!octx) throw new Error('could not create import canvas');
+      octx.imageSmoothingEnabled = false;
+      octx.clearRect(0, 0, size, size);
+      octx.drawImage(source, 0, 0, size, size);
+      const data = octx.getImageData(0, 0, size, size).data;
+      const imported = new Map();
+      for (let y = 0; y < size; y++) {
+        for (let x = 0; x < size; x++) {
+          const i = (y * size + x) * 4;
+          if (data[i + 3] >= 128) {
+            imported.set(projectApi.cellKey(x, y), rgbToHex(data[i], data[i + 1], data[i + 2]));
+          }
+        }
+      }
+      pushHistory(unit);
+      unit.pixels = imported;
+      painter.setPixels(unit.pixels);
+      renderPreview();
+      setStatus(`imported ${file.name} (${imported.size} pixels)`);
+      log(`imported PNG ${file.name} onto ${size}x${size} (${imported.size} pixels)`);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      setStatus(`import failed: ${message}`, true);
+    } finally {
+      if (source && typeof source.close === 'function') {
+        source.close();
+      }
+    }
+  });
+
+  window.addEventListener('keydown', (event) => {
+    const tag = event.target && event.target.tagName ? event.target.tagName.toUpperCase() : '';
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+    if (!(event.ctrlKey || event.metaKey)) return;
+
+    const key = event.key.toLowerCase();
+    if (key === 'z') {
+      event.preventDefault();
+      if (event.shiftKey) {
+        performRedo();
+      } else {
+        performUndo();
+      }
+    } else if (key === 'y') {
+      event.preventDefault();
+      performRedo();
+    }
+  });
+
+  // --- exports ------------------------------------------------------------------------------
+
+  exportBtn?.addEventListener('click', () => {
+    const problem = projectApi.validateProject(project, { requireCells: true });
     if (problem !== null) {
       setStatus(problem, true);
       return;
     }
 
     try {
-      const bytes = await window.TankMechTmFrames.encodeTmFrames(id, framePngBytes(), GRID, GRID);
-      downloadTmFrames(id, bytes);
+      const pngByUnitId = {};
+      for (const unit of project.units) {
+        const id = projectApi.slugify(unit.name);
+        pngByUnitId[id] = previewApi.frameDataUrl(unit.pixels, grid.width, unit.gridSize);
+      }
+
+      const { manifest, files } = projectApi.buildExportPackage(project, pngByUnitId);
+      const requestId = `export-${manifest.id}-${Date.now()}`;
+      log(`exporting ${manifest.id} (${project.units.length} unit${project.units.length === 1 ? '' : 's'})`);
+      setStatus(`exporting ${manifest.id}…`);
+      post({ source: TOOL, type: 'export', requestId, manifest, files });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      setStatus(`export failed: ${message}`, true);
+    }
+  });
+
+  frameExportBtn?.addEventListener('click', async () => {
+    const unit = activeUnit();
+    const problem = projectApi.validateUnit(unit, { requireCells: true });
+    if (problem !== null) {
+      setStatus(problem, true);
+      return;
+    }
+
+    const id = projectApi.slugify(unit.name);
+    try {
+      const pngBytes = previewApi.framePngBytes(unit.pixels, unit.gridSize);
+      const bytes = await window.TankMechTmFrames.encodeTmFrames(
+        id,
+        pngBytes,
+        unit.gridSize,
+        unit.gridSize
+      );
+      downloadBlob(`${id}.tmframes`, new Blob([bytes], { type: 'application/octet-stream' }));
       log(`exported ${id}.tmframes`);
       setStatus(`downloaded ${id}.tmframes`);
     } catch (error) {
@@ -310,7 +597,8 @@
     }
   });
 
-  drawGrid();
-  drawPreview();
+  setActiveColor(activeColor);
+  renderUnitList();
+  syncUnitFields();
   setStatus('loading…');
 })();
