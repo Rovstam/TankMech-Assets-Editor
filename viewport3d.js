@@ -58,10 +58,97 @@ function createViewport3D(containerEl, options) {
     ? options.onCameraChange
     : null;
 
-  const renderer = new THREE.WebGLRenderer({
-    antialias: true,
-    alpha: true,
-    preserveDrawingBuffer: true,
+  const contextAttempts = [
+    { antialias: true, alpha: true, preserveDrawingBuffer: true, failIfMajorPerformanceCaveat: false },
+    { antialias: false, alpha: true, preserveDrawingBuffer: true, failIfMajorPerformanceCaveat: false },
+    { antialias: false, alpha: true, preserveDrawingBuffer: false, failIfMajorPerformanceCaveat: false },
+    {},
+  ];
+
+  let chosenCanvas = null;
+  let chosenGl = null;
+  let chosenAttrs = null;
+  let creationError = '';
+  let rootErrorMessage = '';
+
+  for (const attrs of contextAttempts) {
+    const canvas = document.createElement('canvas');
+    const onCreationError = (event) => {
+      if (!creationError && event && typeof event.statusMessage === 'string' && event.statusMessage.trim()) {
+        creationError = event.statusMessage.trim();
+      }
+    };
+    canvas.addEventListener('webglcontextcreationerror', onCreationError);
+    let gl = null;
+    try {
+      gl = canvas.getContext('webgl2', attrs);
+    } catch (err) {
+      if (!rootErrorMessage) {
+        rootErrorMessage = err instanceof Error ? err.message : String(err);
+      }
+    } finally {
+      canvas.removeEventListener('webglcontextcreationerror', onCreationError);
+    }
+    if (gl) {
+      chosenCanvas = canvas;
+      chosenGl = gl;
+      chosenAttrs = attrs;
+      break;
+    }
+  }
+
+  let renderer = null;
+  if (chosenGl && chosenCanvas && chosenAttrs) {
+    try {
+      renderer = new THREE.WebGLRenderer({
+        canvas: chosenCanvas,
+        context: chosenGl,
+        antialias: Boolean(chosenAttrs.antialias),
+        alpha: true,
+        preserveDrawingBuffer: Boolean(chosenAttrs.preserveDrawingBuffer),
+        failIfMajorPerformanceCaveat: false,
+      });
+    } catch (err) {
+      rootErrorMessage = err instanceof Error ? err.message : String(err);
+    }
+  }
+
+  if (!renderer) {
+    let webgl1Supported = false;
+    try {
+      const probeCanvas = document.createElement('canvas');
+      const gl1 = probeCanvas.getContext('webgl');
+      if (gl1) {
+        webgl1Supported = true;
+        gl1.getExtension('WEBGL_lose_context')?.loseContext();
+      }
+    } catch {
+      webgl1Supported = false;
+    }
+    const isOpaqueOrigin =
+      typeof window !== 'undefined' &&
+      (window.origin === 'null' || (window.location && window.location.origin === 'null'));
+    let inIframe = false;
+    try {
+      inIframe = window !== window.top;
+    } catch {
+      inIframe = true;
+    }
+    const errorMessage = rootErrorMessage || 'WebGL 2 context could not be created.';
+    const error = new Error(errorMessage);
+    error.diagnostics = {
+      errorMessage,
+      creationError,
+      webgl2Supported: false,
+      webgl1Supported,
+      isOpaqueOrigin,
+      inIframe,
+    };
+    throw error;
+  }
+
+  renderer.domElement.addEventListener('webglcontextlost', (event) => {
+    event.preventDefault();
   });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
   renderer.setClearColor(0x000000, 0);

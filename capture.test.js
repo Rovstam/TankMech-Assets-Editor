@@ -10,6 +10,7 @@ const {
   toGrayscaleHex,
   grayscalePixels,
   classifyMaterialRole,
+  formatWebglDiagnostics,
 } = require('./capture.js');
 
 function makeRgba(width, height, fill) {
@@ -236,4 +237,81 @@ test('classifyMaterialRole enforces prefix priority, keywords, property fallback
   assert.equal(classifyMaterialRole({ materialName: 'steel_armor', meshName: 'turret_01' }), 'team');
   assert.equal(classifyMaterialRole({}), 'team');
   assert.equal(classifyMaterialRole(), 'team');
+});
+
+test('formatWebglDiagnostics returns opaque-origin iframe hints and creationError', () => {
+  const diag = formatWebglDiagnostics({
+    errorMessage: 'WebGL 2 context could not be created.',
+    creationError: 'Failed to create WebGL context: WebGL creation failed.',
+    webgl2Supported: false,
+    webgl1Supported: false,
+    isOpaqueOrigin: true,
+    inIframe: true,
+  });
+  assert.equal(diag.title, '3D viewport unavailable');
+  assert.deepEqual(diag.details, [
+    'Error: WebGL 2 context could not be created.',
+    'Browser reason: Failed to create WebGL context: WebGL creation failed.',
+    'WebGL 2: unavailable · WebGL 1: unavailable',
+    'Frame: opaque (null) origin sandboxed iframe',
+  ]);
+  assert.deepEqual(diag.hints, [
+    'Per-site WebGL exceptions (LibreWolf, Firefox RFP, Brave Shields) do not apply to opaque (null) sandboxed srcdoc iframes.',
+    'Allow WebGL globally for this browser profile (e.g. check webgl.disabled / webgl.enable-webgl2 in about:config), or run the editor standalone in its own tab (npx serve .), save .tmproject.json, and open it in-game to export.',
+  ]);
+});
+
+test('formatWebglDiagnostics returns WebGL1-only hint when WebGL2 is unavailable', () => {
+  const diag = formatWebglDiagnostics({
+    errorMessage: 'Error creating WebGL context.',
+    webgl2Supported: false,
+    webgl1Supported: true,
+    isOpaqueOrigin: false,
+    inIframe: true,
+  });
+  assert.equal(diag.title, '3D viewport unavailable');
+  assert.deepEqual(diag.details, [
+    'Error: Error creating WebGL context.',
+    'WebGL 2: unavailable · WebGL 1: available',
+    'Frame: embedded iframe',
+  ]);
+  assert.deepEqual(diag.hints, [
+    'Three.js requires WebGL 2, while this browser only exposed WebGL 1. Enable WebGL 2 and hardware acceleration in browser settings.',
+  ]);
+});
+
+test('formatWebglDiagnostics returns general hint for standalone/non-opaque failure', () => {
+  const diag = formatWebglDiagnostics({
+    errorMessage: 'GPU process crashed',
+    webgl2Supported: false,
+    webgl1Supported: false,
+    isOpaqueOrigin: false,
+    inIframe: false,
+  });
+  assert.equal(diag.title, '3D viewport unavailable');
+  assert.deepEqual(diag.details, [
+    'Error: GPU process crashed',
+    'WebGL 2: unavailable · WebGL 1: unavailable',
+    'Frame: standalone tab',
+  ]);
+  assert.deepEqual(diag.hints, [
+    'Enable WebGL 2 and hardware acceleration in your browser settings, and check DevTools Console for GPU blocklist or context-limit errors.',
+  ]);
+});
+
+test('formatWebglDiagnostics handles empty and missing input safely', () => {
+  const fromUndef = formatWebglDiagnostics();
+  assert.equal(fromUndef.title, '3D viewport unavailable');
+  assert.deepEqual(fromUndef.details, [
+    'WebGL 2: unavailable · WebGL 1: unavailable',
+    'Frame: standalone tab',
+  ]);
+  assert.equal(Array.isArray(fromUndef.hints), true);
+  assert.equal(fromUndef.hints.length, 1);
+
+  const fromEmpty = formatWebglDiagnostics({ errorMessage: '   ', creationError: '' });
+  assert.deepEqual(fromEmpty.details, [
+    'WebGL 2: unavailable · WebGL 1: unavailable',
+    'Frame: standalone tab',
+  ]);
 });

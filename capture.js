@@ -154,6 +154,56 @@
     return 'team';
   }
 
+  /**
+   * Formats WebGL 2 context failure information into an actionable diagnostic payload.
+   * Pure and safe with missing fields.
+   */
+  function formatWebglDiagnostics(info) {
+    const opts = info && typeof info === 'object' ? info : {};
+    const errorMessage = typeof opts.errorMessage === 'string' ? opts.errorMessage.trim() : '';
+    const creationError = typeof opts.creationError === 'string' ? opts.creationError.trim() : '';
+    const webgl2Supported = Boolean(opts.webgl2Supported);
+    const webgl1Supported = Boolean(opts.webgl1Supported);
+    const isOpaqueOrigin = Boolean(opts.isOpaqueOrigin);
+    const inIframe = Boolean(opts.inIframe);
+
+    const details = [];
+    if (errorMessage) {
+      details.push(`Error: ${errorMessage}`);
+    }
+    if (creationError) {
+      details.push(`Browser reason: ${creationError}`);
+    }
+    details.push(
+      `WebGL 2: ${webgl2Supported ? 'available' : 'unavailable'} · WebGL 1: ${webgl1Supported ? 'available' : 'unavailable'}`
+    );
+    details.push(
+      `Frame: ${isOpaqueOrigin ? 'opaque (null) origin sandboxed iframe' : inIframe ? 'embedded iframe' : 'standalone tab'}`
+    );
+
+    let hints;
+    if (isOpaqueOrigin) {
+      hints = [
+        'Per-site WebGL exceptions (LibreWolf, Firefox RFP, Brave Shields) do not apply to opaque (null) sandboxed srcdoc iframes.',
+        'Allow WebGL globally for this browser profile (e.g. check webgl.disabled / webgl.enable-webgl2 in about:config), or run the editor standalone in its own tab (npx serve .), save .tmproject.json, and open it in-game to export.',
+      ];
+    } else if (!webgl2Supported && webgl1Supported) {
+      hints = [
+        'Three.js requires WebGL 2, while this browser only exposed WebGL 1. Enable WebGL 2 and hardware acceleration in browser settings.',
+      ];
+    } else {
+      hints = [
+        'Enable WebGL 2 and hardware acceleration in your browser settings, and check DevTools Console for GPU blocklist or context-limit errors.',
+      ];
+    }
+
+    return {
+      title: '3D viewport unavailable',
+      details,
+      hints,
+    };
+  }
+
   const api = {
     SUPERSAMPLE_OPTIONS,
     DEFAULT_SUPERSAMPLE,
@@ -164,6 +214,7 @@
     toGrayscaleHex,
     grayscalePixels,
     classifyMaterialRole,
+    formatWebglDiagnostics,
   };
 
   if (typeof module !== 'undefined' && module.exports) module.exports = api;

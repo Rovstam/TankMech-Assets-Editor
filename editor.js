@@ -1231,14 +1231,66 @@
       });
   }
 
-  function showViewport3dError(message) {
+  function showViewport3dError(message, diagnostics) {
     viewport3dError = message;
     if (!viewport3dEl) return;
     viewport3dEl.innerHTML = '';
-    const msg = document.createElement('p');
-    msg.className = 'viewport-3d-error';
-    msg.textContent = `3D viewport unavailable: ${message}`;
-    viewport3dEl.append(msg);
+
+    const captureApi = window.TankMechEditor && window.TankMechEditor.capture;
+    const info = diagnostics || { errorMessage: message };
+    const formatted = captureApi && typeof captureApi.formatWebglDiagnostics === 'function'
+      ? captureApi.formatWebglDiagnostics(info)
+      : {
+          title: '3D viewport unavailable',
+          details: message ? [`Error: ${message}`] : [],
+          hints: ['Enable WebGL 2 and hardware acceleration in your browser settings.'],
+        };
+
+    const card = document.createElement('div');
+    card.className = 'viewport-3d-diag';
+
+    const heading = document.createElement('h3');
+    heading.textContent = formatted.title || '3D viewport unavailable';
+    card.append(heading);
+
+    if (Array.isArray(formatted.details) && formatted.details.length > 0) {
+      const detailsEl = document.createElement('div');
+      detailsEl.className = 'viewport-3d-diag-details';
+      for (const line of formatted.details) {
+        const p = document.createElement('p');
+        p.textContent = line;
+        detailsEl.append(p);
+      }
+      card.append(detailsEl);
+    }
+
+    if (Array.isArray(formatted.hints) && formatted.hints.length > 0) {
+      const hintsEl = document.createElement('ul');
+      hintsEl.className = 'viewport-3d-diag-hints';
+      for (const hint of formatted.hints) {
+        const li = document.createElement('li');
+        li.textContent = hint;
+        hintsEl.append(li);
+      }
+      card.append(hintsEl);
+    }
+
+    const retryBtn = document.createElement('button');
+    retryBtn.type = 'button';
+    retryBtn.className = 'viewport-3d-diag-retry';
+    retryBtn.textContent = 'Retry 3D viewport';
+    retryBtn.addEventListener('click', () => {
+      viewport3dError = null;
+      const vp = ensureViewport3d();
+      if (vp) {
+        vp.setActive(true);
+        syncViewport3dToUnit(activeUnit());
+        setStatus('3D viewport ready');
+      }
+    });
+    card.append(retryBtn);
+
+    viewport3dEl.append(card);
   }
 
   function ensureViewport3d() {
@@ -1262,7 +1314,12 @@
       return viewport3d;
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
-      showViewport3dError(message);
+      const diagnostics = err && err.diagnostics ? err.diagnostics : undefined;
+      showViewport3dError(message, diagnostics);
+      const reasonPart = diagnostics && diagnostics.creationError ? `; reason=${diagnostics.creationError}` : '';
+      const webgl1Part = diagnostics ? `; webgl1=${Boolean(diagnostics.webgl1Supported)}` : '';
+      const originPart = diagnostics ? `; opaque=${Boolean(diagnostics.isOpaqueOrigin)}` : '';
+      log(`3D viewport unavailable: ${message}${reasonPart}${webgl1Part}${originPart}`);
       setStatus(`3D viewport unavailable: ${message}`, true);
       return null;
     }
