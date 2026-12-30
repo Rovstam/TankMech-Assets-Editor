@@ -2,10 +2,13 @@
   'use strict';
 
   const GRID_SIZE = 16;
-  const GRID_SIZES = Object.freeze([16, 32, 64]);
+  const GRID_SIZES = Object.freeze([16, 32, 64, 128]);
   const DEFAULT_PIXEL_COLOR = '#e8eef2';
   const MAX_UNITS = 60;
   const MAX_EXPORT_FILES = 256;
+  const MAX_EXPORT_BYTES = 8 * 1024 * 1024;
+  const SUPERSAMPLE_OPTIONS = Object.freeze([1, 2, 4]);
+  const TEAM_SPLIT_MODES = Object.freeze(['off', 'grayscale', 'material']);
   const CLIP_NAMES = Object.freeze(['idle', 'move']);
   const MAX_FRAMES_PER_CLIP = 24;
   const MIN_FPS = 1;
@@ -16,6 +19,13 @@
   const PROJECT_VERSION = 1;
   const SLUG_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
   const HEX_COLOR_RE = /^#[0-9a-f]{6}$/;
+
+  const CAMERA_PRESETS = Object.freeze(['top', 'iso', 'orbit']);
+  const MAX_SOURCE3D_FILENAME = 128;
+  const MAX_SOURCE3D_BASE64 = 6000000;
+  const MIN_MODEL_SCALE = 0.1;
+  const MAX_MODEL_SCALE = 5;
+  const BASE64_CHARS_RE = /^[A-Za-z0-9+/]*={0,2}$/;
 
   const PAINT_MODES = Object.freeze(['team', 'fixed']);
 
@@ -193,6 +203,197 @@
     };
   }
 
+  function bytesToBase64(bytes) {
+    if (!(bytes instanceof Uint8Array)) {
+      throw new Error('bytesToBase64 expects a Uint8Array');
+    }
+    if (typeof Buffer !== 'undefined' && typeof Buffer.from === 'function') {
+      return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('base64');
+    }
+    const chunkSize = 0x8000;
+    let binary = '';
+    for (let i = 0; i < bytes.length; i += chunkSize) {
+      const end = Math.min(i + chunkSize, bytes.length);
+      let chunk = '';
+      for (let j = i; j < end; j++) {
+        chunk += String.fromCharCode(bytes[j]);
+      }
+      binary += chunk;
+    }
+    return btoa(binary);
+  }
+
+  function base64ToBytes(str) {
+    if (typeof str !== 'string') {
+      throw new Error('base64ToBytes expects a string');
+    }
+    if (typeof Buffer !== 'undefined' && typeof Buffer.from === 'function') {
+      const buf = Buffer.from(str, 'base64');
+      const out = new Uint8Array(buf.length);
+      out.set(buf);
+      return out;
+    }
+    const binary = atob(str);
+    const out = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) {
+      out[i] = binary.charCodeAt(i);
+    }
+    return out;
+  }
+
+  function createDefaultView3d() {
+    return {
+      cameraPreset: 'iso',
+      cameraPos: null,
+      cameraTarget: null,
+      cameraZoom: null,
+      modelYawDeg: 0,
+      modelOffset: [0, 0, 0],
+      modelScale: 1,
+      clipIndex: 0,
+      clipScrub: 0,
+      captureFrames: 6,
+      supersample: 2,
+      alphaThreshold: 128,
+      teamSplitMode: 'off',
+    };
+  }
+
+  function isDefaultView3d(view3d) {
+    if (view3d === null || view3d === undefined) return true;
+    if (typeof view3d !== 'object' || Array.isArray(view3d)) return false;
+    return (
+      view3d.cameraPreset === 'iso' &&
+      view3d.cameraPos === null &&
+      view3d.cameraTarget === null &&
+      view3d.cameraZoom === null &&
+      view3d.modelYawDeg === 0 &&
+      Array.isArray(view3d.modelOffset) &&
+      view3d.modelOffset.length === 3 &&
+      view3d.modelOffset[0] === 0 &&
+      view3d.modelOffset[1] === 0 &&
+      view3d.modelOffset[2] === 0 &&
+      view3d.modelScale === 1 &&
+      view3d.clipIndex === 0 &&
+      view3d.clipScrub === 0 &&
+      view3d.captureFrames === 6 &&
+      view3d.supersample === 2 &&
+      view3d.alphaThreshold === 128 &&
+      view3d.teamSplitMode === 'off'
+    );
+  }
+
+  function cloneVec3(vec) {
+    return Array.isArray(vec) && vec.length === 3 ? [vec[0], vec[1], vec[2]] : null;
+  }
+
+  function cloneSource3d(source3d) {
+    if (!source3d || typeof source3d !== 'object') return null;
+    return {
+      filename: source3d.filename,
+      glbBase64: source3d.glbBase64,
+    };
+  }
+
+  function cloneView3d(view3d) {
+    const def = createDefaultView3d();
+    if (!view3d || typeof view3d !== 'object' || Array.isArray(view3d)) return def;
+    return {
+      cameraPreset: view3d.cameraPreset !== undefined ? view3d.cameraPreset : def.cameraPreset,
+      cameraPos: view3d.cameraPos !== undefined ? cloneVec3(view3d.cameraPos) : def.cameraPos,
+      cameraTarget: view3d.cameraTarget !== undefined ? cloneVec3(view3d.cameraTarget) : def.cameraTarget,
+      cameraZoom: view3d.cameraZoom !== undefined ? view3d.cameraZoom : def.cameraZoom,
+      modelYawDeg: view3d.modelYawDeg !== undefined ? view3d.modelYawDeg : def.modelYawDeg,
+      modelOffset: Array.isArray(view3d.modelOffset) && view3d.modelOffset.length === 3
+        ? [view3d.modelOffset[0], view3d.modelOffset[1], view3d.modelOffset[2]]
+        : def.modelOffset,
+      modelScale: view3d.modelScale !== undefined ? view3d.modelScale : def.modelScale,
+      clipIndex: view3d.clipIndex !== undefined ? view3d.clipIndex : def.clipIndex,
+      clipScrub: view3d.clipScrub !== undefined ? view3d.clipScrub : def.clipScrub,
+      captureFrames: view3d.captureFrames !== undefined ? view3d.captureFrames : def.captureFrames,
+      supersample: view3d.supersample !== undefined ? view3d.supersample : def.supersample,
+      alphaThreshold: view3d.alphaThreshold !== undefined ? view3d.alphaThreshold : def.alphaThreshold,
+      teamSplitMode: view3d.teamSplitMode !== undefined ? view3d.teamSplitMode : def.teamSplitMode,
+    };
+  }
+
+  function validateSource3d(source3d) {
+    if (source3d === undefined || source3d === null) return null;
+    if (typeof source3d !== 'object' || Array.isArray(source3d)) {
+      return 'source3d must be an object or null';
+    }
+    if (typeof source3d.filename !== 'string' || source3d.filename.trim().length === 0 || source3d.filename.length > MAX_SOURCE3D_FILENAME) {
+      return `source3d.filename must be a string of 1..${MAX_SOURCE3D_FILENAME} characters`;
+    }
+    if (typeof source3d.glbBase64 !== 'string' || source3d.glbBase64.length === 0) {
+      return 'source3d.glbBase64 must be a non-empty base64 string';
+    }
+    if (source3d.glbBase64.length > MAX_SOURCE3D_BASE64) {
+      return `source3d.glbBase64 exceeds maximum length of ${MAX_SOURCE3D_BASE64} characters`;
+    }
+    if (source3d.glbBase64.length % 4 !== 0 || !BASE64_CHARS_RE.test(source3d.glbBase64)) {
+      return 'source3d.glbBase64 is not valid base64';
+    }
+    return null;
+  }
+
+  function isFiniteVec3(val) {
+    return (
+      Array.isArray(val) &&
+      val.length === 3 &&
+      typeof val[0] === 'number' && Number.isFinite(val[0]) &&
+      typeof val[1] === 'number' && Number.isFinite(val[1]) &&
+      typeof val[2] === 'number' && Number.isFinite(val[2])
+    );
+  }
+
+  function validateView3d(view3d) {
+    if (view3d === undefined || view3d === null) return null;
+    if (typeof view3d !== 'object' || Array.isArray(view3d)) {
+      return 'view3d must be an object';
+    }
+    if (!CAMERA_PRESETS.includes(view3d.cameraPreset)) {
+      return `view3d.cameraPreset must be one of ${CAMERA_PRESETS.join(', ')}`;
+    }
+    if (view3d.cameraPos !== null && !isFiniteVec3(view3d.cameraPos)) {
+      return 'view3d.cameraPos must be null or [x, y, z] finite numbers';
+    }
+    if (view3d.cameraTarget !== null && !isFiniteVec3(view3d.cameraTarget)) {
+      return 'view3d.cameraTarget must be null or [x, y, z] finite numbers';
+    }
+    if (view3d.cameraZoom !== null && (typeof view3d.cameraZoom !== 'number' || !Number.isFinite(view3d.cameraZoom) || view3d.cameraZoom <= 0)) {
+      return 'view3d.cameraZoom must be null or a finite positive number';
+    }
+    if (typeof view3d.modelYawDeg !== 'number' || !Number.isFinite(view3d.modelYawDeg)) {
+      return 'view3d.modelYawDeg must be a finite number';
+    }
+    if (!isFiniteVec3(view3d.modelOffset)) {
+      return 'view3d.modelOffset must be [x, y, z] finite numbers';
+    }
+    if (typeof view3d.modelScale !== 'number' || !Number.isFinite(view3d.modelScale) || view3d.modelScale < MIN_MODEL_SCALE || view3d.modelScale > MAX_MODEL_SCALE) {
+      return `view3d.modelScale must be a finite number in ${MIN_MODEL_SCALE}..${MAX_MODEL_SCALE}`;
+    }
+    if (!Number.isInteger(view3d.clipIndex) || view3d.clipIndex < 0) {
+      return 'view3d.clipIndex must be a non-negative integer';
+    }
+    if (typeof view3d.clipScrub !== 'number' || !Number.isFinite(view3d.clipScrub) || view3d.clipScrub < 0 || view3d.clipScrub > 1) {
+      return 'view3d.clipScrub must be a finite number in 0..1';
+    }
+    if (!Number.isInteger(view3d.captureFrames) || view3d.captureFrames < 1 || view3d.captureFrames > MAX_FRAMES_PER_CLIP) {
+      return `view3d.captureFrames must be an integer in 1..${MAX_FRAMES_PER_CLIP}`;
+    }
+    if (view3d.supersample !== undefined && !SUPERSAMPLE_OPTIONS.includes(view3d.supersample)) {
+      return `view3d.supersample must be one of ${SUPERSAMPLE_OPTIONS.join(', ')}`;
+    }
+    if (view3d.alphaThreshold !== undefined && (!Number.isInteger(view3d.alphaThreshold) || view3d.alphaThreshold < 1 || view3d.alphaThreshold > 255)) {
+      return 'view3d.alphaThreshold must be an integer in 1..255';
+    }
+    if (view3d.teamSplitMode !== undefined && !TEAM_SPLIT_MODES.includes(view3d.teamSplitMode)) {
+      return `view3d.teamSplitMode must be one of ${TEAM_SPLIT_MODES.join(', ')}`;
+    }
+    return null;
+  }
+
   function normalizeFps(value, fallback) {
     return typeof value === 'number' && Number.isFinite(value)
       ? Math.min(MAX_FPS, Math.max(MIN_FPS, value))
@@ -286,6 +487,8 @@
       pixels,
       trimPixels,
       clips,
+      source3d: cloneSource3d(src.source3d),
+      view3d: cloneView3d(src.view3d),
     };
   }
 
@@ -318,6 +521,8 @@
       paint: unit.paint,
       trimPixels: unit.trimPixels instanceof Map ? new Map(unit.trimPixels) : new Map(),
       clips,
+      source3d: cloneSource3d(unit.source3d),
+      view3d: cloneView3d(unit.view3d),
     });
   }
 
@@ -530,6 +735,16 @@
         }
       }
     }
+
+    if (unit.source3d !== undefined) {
+      const srcErr = validateSource3d(unit.source3d);
+      if (srcErr !== null) return srcErr;
+    }
+
+    if (unit.view3d !== undefined) {
+      const viewErr = validateView3d(unit.view3d);
+      if (viewErr !== null) return viewErr;
+    }
     return null;
   }
 
@@ -629,6 +844,12 @@
                   frames: serializeFrames(unit.clips.move.frames),
                 },
               };
+            }
+            if (unit.source3d !== null && unit.source3d !== undefined) {
+              out.source3d = cloneSource3d(unit.source3d);
+            }
+            if (unit.view3d !== null && unit.view3d !== undefined && !isDefaultView3d(unit.view3d)) {
+              out.view3d = cloneView3d(unit.view3d);
             }
             return out;
           })
@@ -800,6 +1021,43 @@
         pixels = clips.idle.frames[0];
       }
 
+      let source3d = null;
+      if (raw.source3d !== undefined && raw.source3d !== null) {
+        const srcErr = validateSource3d(raw.source3d);
+        if (srcErr !== null) {
+          throw new Error(`${label}: ${srcErr}`);
+        }
+        source3d = cloneSource3d(raw.source3d);
+      }
+
+      let view3d = createDefaultView3d();
+      if (raw.view3d !== undefined && raw.view3d !== null) {
+        if (typeof raw.view3d !== 'object' || Array.isArray(raw.view3d)) {
+          throw new Error(`${label}: view3d must be an object`);
+        }
+        const def = createDefaultView3d();
+        const candidate = {
+          cameraPreset: raw.view3d.cameraPreset !== undefined ? raw.view3d.cameraPreset : def.cameraPreset,
+          cameraPos: raw.view3d.cameraPos !== undefined ? raw.view3d.cameraPos : def.cameraPos,
+          cameraTarget: raw.view3d.cameraTarget !== undefined ? raw.view3d.cameraTarget : def.cameraTarget,
+          cameraZoom: raw.view3d.cameraZoom !== undefined ? raw.view3d.cameraZoom : def.cameraZoom,
+          modelYawDeg: raw.view3d.modelYawDeg !== undefined ? raw.view3d.modelYawDeg : def.modelYawDeg,
+          modelOffset: raw.view3d.modelOffset !== undefined ? raw.view3d.modelOffset : def.modelOffset,
+          modelScale: raw.view3d.modelScale !== undefined ? raw.view3d.modelScale : def.modelScale,
+          clipIndex: raw.view3d.clipIndex !== undefined ? raw.view3d.clipIndex : def.clipIndex,
+          clipScrub: raw.view3d.clipScrub !== undefined ? raw.view3d.clipScrub : def.clipScrub,
+          captureFrames: raw.view3d.captureFrames !== undefined ? raw.view3d.captureFrames : def.captureFrames,
+          supersample: raw.view3d.supersample !== undefined ? raw.view3d.supersample : def.supersample,
+          alphaThreshold: raw.view3d.alphaThreshold !== undefined ? raw.view3d.alphaThreshold : def.alphaThreshold,
+          teamSplitMode: raw.view3d.teamSplitMode !== undefined ? raw.view3d.teamSplitMode : def.teamSplitMode,
+        };
+        const viewErr = validateView3d(candidate);
+        if (viewErr !== null) {
+          throw new Error(`${label}: ${viewErr}`);
+        }
+        view3d = cloneView3d(candidate);
+      }
+
       units.push({
         name: raw.name,
         type: raw.type,
@@ -812,6 +1070,8 @@
         pixels,
         trimPixels,
         clips,
+        source3d,
+        view3d,
       });
     }
 
@@ -837,10 +1097,25 @@
       if (typeof png !== 'string' || png.length === 0) {
         throw new Error(`missing PNG data URL for unit "${id}"`);
       }
-      const voxels = [...unit.pixels.keys()].map((entry) => {
-        const [x, y] = parseCellKey(entry);
-        return { x, y, z: 0 };
-      });
+      let voxels;
+      if (unit.gridSize > 64) {
+        const seen = new Set();
+        voxels = [];
+        for (const entry of unit.pixels.keys()) {
+          const [x, y] = parseCellKey(entry);
+          const vx = Math.floor((x * 64) / unit.gridSize);
+          const vy = Math.floor((y * 64) / unit.gridSize);
+          const key = `${vx},${vy}`;
+          if (seen.has(key)) continue;
+          seen.add(key);
+          voxels.push({ x: vx, y: vy, z: 0 });
+        }
+      } else {
+        voxels = [...unit.pixels.keys()].map((entry) => {
+          const [x, y] = parseCellKey(entry);
+          return { x, y, z: 0 };
+        });
+      }
       const angleOffsetRad = (unit.angleOffset * Math.PI) / 180;
       const paint = PAINT_MODES.includes(unit.paint) ? unit.paint : 'team';
       const hasTrim = unit.trimPixels instanceof Map && unit.trimPixels.size > 0;
@@ -922,6 +1197,16 @@
       unitIds.push(id);
     }
 
+    const manifestFiles = Object.keys(files).map((path) => {
+      const value = files[path];
+      const size = typeof value === 'string' ? value.length : JSON.stringify(value).length;
+      return { path, size };
+    });
+    const totalBytes = manifestFiles.reduce((sum, entry) => sum + entry.size, 0);
+    if (totalBytes > MAX_EXPORT_BYTES) {
+      throw new Error(`export package size ${totalBytes} bytes exceeds maximum of ${MAX_EXPORT_BYTES} bytes (8 MiB)`);
+    }
+
     const manifest = {
       schemaVersion: 1,
       id: projectId,
@@ -932,11 +1217,7 @@
       minGameVersion: '0.0.0',
       kind: 'content',
       content: { units: unitIds },
-      files: Object.keys(files).map((path) => {
-        const value = files[path];
-        const size = typeof value === 'string' ? value.length : JSON.stringify(value).length;
-        return { path, size };
-      }),
+      files: manifestFiles,
     };
 
     return { manifest, files };
@@ -948,12 +1229,20 @@
     DEFAULT_PIXEL_COLOR,
     MAX_UNITS,
     MAX_EXPORT_FILES,
+    MAX_EXPORT_BYTES,
+    SUPERSAMPLE_OPTIONS,
+    TEAM_SPLIT_MODES,
     CLIP_NAMES,
     MAX_FRAMES_PER_CLIP,
     MIN_FPS,
     MAX_FPS,
     PROJECT_FORMAT,
     PROJECT_VERSION,
+    CAMERA_PRESETS,
+    MAX_SOURCE3D_FILENAME,
+    MAX_SOURCE3D_BASE64,
+    MIN_MODEL_SCALE,
+    MAX_MODEL_SCALE,
     PAINT_MODES,
     TEAM_PREVIEW_PALETTE,
     UNIT_TYPES,
@@ -966,6 +1255,10 @@
     normalizeHexColor,
     multiplyHex,
     analyzePaintSaturation,
+    bytesToBase64,
+    base64ToBytes,
+    createDefaultView3d,
+    isDefaultView3d,
     createUnit,
     duplicateUnit,
     unitHasAnimation,

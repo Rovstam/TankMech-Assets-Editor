@@ -235,10 +235,10 @@
       ctx.clearRect(0, 0, width, height);
 
       // Subtle checkerboard background for transparent pixels
-      const checkSub = gridSize <= 16 ? 2 : 1;
-      const checkSize = cellSize / checkSub;
-      const checkCols = gridSize * checkSub;
-      for (let cy = 0; cy < checkCols; cy++) {
+      const checkSize = gridSize <= 16 ? cellSize / 2 : Math.max(8, cellSize);
+      const checkCols = Math.ceil(width / checkSize);
+      const checkRows = Math.ceil(height / checkSize);
+      for (let cy = 0; cy < checkRows; cy++) {
         for (let cx = 0; cx < checkCols; cx++) {
           ctx.fillStyle = (cx + cy) % 2 === 0 ? '#11181d' : '#182228';
           ctx.fillRect(cx * checkSize, cy * checkSize, checkSize, checkSize);
@@ -303,7 +303,7 @@
       }
 
       // Subtle grid lines scaled down at higher resolutions
-      const alpha = gridSize <= 16 ? 0.35 : gridSize <= 32 ? 0.22 : 0.14;
+      const alpha = gridSize <= 16 ? 0.35 : gridSize <= 32 ? 0.22 : gridSize <= 64 ? 0.14 : 0.08;
       ctx.strokeStyle = `rgba(120, 148, 164, ${alpha})`;
       ctx.lineWidth = gridSize >= 64 ? 0.5 : 1;
       ctx.beginPath();

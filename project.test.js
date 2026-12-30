@@ -5,6 +5,9 @@ const {
   DEFAULT_PIXEL_COLOR,
   MAX_UNITS,
   MAX_EXPORT_FILES,
+  MAX_EXPORT_BYTES,
+  SUPERSAMPLE_OPTIONS,
+  TEAM_SPLIT_MODES,
   CLIP_NAMES,
   MAX_FRAMES_PER_CLIP,
   MIN_FPS,
@@ -15,6 +18,13 @@ const {
   TEAM_PREVIEW_PALETTE,
   UNIT_TYPES,
   BASE_ARCHETYPES,
+  CAMERA_PRESETS,
+  MAX_SOURCE3D_FILENAME,
+  MAX_SOURCE3D_BASE64,
+  bytesToBase64,
+  base64ToBytes,
+  createDefaultView3d,
+  isDefaultView3d,
   slugify,
   multiplyHex,
   analyzePaintSaturation,
@@ -54,7 +64,7 @@ test('createProject and createUnit produce valid defaults', () => {
   assert.equal(unit.gridSize, 16);
   assert.ok(unit.pixels instanceof Map);
   assert.equal(unit.pixels.size, 0);
-  assert.deepEqual(GRID_SIZES, [16, 32, 64]);
+  assert.deepEqual(GRID_SIZES, [16, 32, 64, 128]);
   assert.deepEqual(UNIT_TYPES, ['infantry', 'tank', 'turret', 'building', 'guardian', 'misc']);
   assert.deepEqual(BASE_ARCHETYPES, ['scout', 'infantry', 'tank', 'artillery', 'turret']);
 });
@@ -910,5 +920,425 @@ test('buildExportPackage emits animations, omits for single-frame, and rejects b
   assert.match(
     validateProject(hugeProject, { requireCells: true }),
     new RegExp(`maximum is ${MAX_EXPORT_FILES}`)
+  );
+});
+
+test('bytesToBase64 and base64ToBytes round-trip binary data including multi-KB buffers', () => {
+  const small = new Uint8Array([0, 1, 2, 127, 128, 254, 255]);
+  const smallB64 = bytesToBase64(small);
+  assert.deepEqual(base64ToBytes(smallB64), small);
+
+  // 100 KB pseudo-random binary payload (exceeds JS call-stack limit if spread into fromCharCode)
+  const large = new Uint8Array(100 * 1024);
+  for (let i = 0; i < large.length; i++) {
+    large[i] = (i * 73 + 19) & 0xff;
+  }
+  const largeB64 = bytesToBase64(large);
+  const decoded = base64ToBytes(largeB64);
+  assert.equal(decoded.length, large.length);
+  assert.equal(decoded.byteOffset, 0);
+  assert.deepEqual(decoded, large);
+
+  assert.throws(() => bytesToBase64('not-bytes'), /Uint8Array/);
+  assert.throws(() => base64ToBytes(123), /string/);
+});
+
+test('source3d and view3d defaults, serialization omission, round-trip, and legacy compat', () => {
+  assert.deepEqual(CAMERA_PRESETS, ['top', 'iso', 'orbit']);
+  const defView = createDefaultView3d();
+  assert.equal(isDefaultView3d(defView), true);
+  assert.equal(isDefaultView3d(null), true);
+  assert.equal(isDefaultView3d({ ...defView, cameraPreset: 'top' }), false);
+  assert.equal(isDefaultView3d({ ...defView, modelOffset: [0, 0.5, 0] }), false);
+  assert.equal(isDefaultView3d({ ...defView, modelScale: 1.5 }), false);
+
+  const glbBytes = new Uint8Array([0x67, 0x6c, 0x54, 0x46, 0x02, 0x00, 0x00, 0x00]);
+  const glbBase64 = bytesToBase64(glbBytes);
+
+  const project = createProject({
+    name: '3D Pack',
+    units: [
+      {
+        name: 'Default Tank',
+        type: 'tank',
+        base: 'tank',
+        gridSize: 16,
+        pixels: new Map([['1,1', '#ffffff']]),
+      },
+      {
+        name: 'GLB Tank',
+        type: 'tank',
+        base: 'tank',
+        gridSize: 16,
+        pixels: new Map([['2,2', '#d0d0d0']]),
+        source3d: { filename: 'tank.glb', glbBase64 },
+        view3d: {
+          cameraPreset: 'orbit',
+          cameraPos: [3.1, 2.2, 4.3],
+          cameraTarget: [0, 0.5, 0.1],
+          cameraZoom: 1.25,
+          modelYawDeg: 90,
+          modelOffset: [0.1, -0.2, 0.3],
+          modelScale: 1.5,
+          clipIndex: 2,
+          clipScrub: 0.45,
+          captureFrames: 12,
+          supersample: 4,
+          alphaThreshold: 96,
+          teamSplitMode: 'material',
+        },
+      },
+    ],
+  });
+
+  const serialized = serializeProject(project);
+  // Default unit omits source3d and view3d completely
+  assert.equal(serialized.units[0].source3d, undefined);
+  assert.equal(serialized.units[0].view3d, undefined);
+
+  // Configured unit persists both
+  assert.deepEqual(serialized.units[1].source3d, { filename: 'tank.glb', glbBase64 });
+  assert.deepEqual(serialized.units[1].view3d, {
+    cameraPreset: 'orbit',
+    cameraPos: [3.1, 2.2, 4.3],
+    cameraTarget: [0, 0.5, 0.1],
+    cameraZoom: 1.25,
+    modelYawDeg: 90,
+    modelOffset: [0.1, -0.2, 0.3],
+    modelScale: 1.5,
+    clipIndex: 2,
+    clipScrub: 0.45,
+    captureFrames: 12,
+    supersample: 4,
+    alphaThreshold: 96,
+    teamSplitMode: 'material',
+  });
+
+  const hydrated = deserializeProject(JSON.stringify(serialized));
+  assert.equal(hydrated.units[0].source3d, null);
+  assert.equal(isDefaultView3d(hydrated.units[0].view3d), true);
+  assert.deepEqual(hydrated.units[1].source3d, { filename: 'tank.glb', glbBase64 });
+  assert.deepEqual(hydrated.units[1].view3d, serialized.units[1].view3d);
+
+  // Legacy v1 without source3d/view3d deserializes cleanly with defaults
+  const legacy = {
+    format: PROJECT_FORMAT,
+    version: 1,
+    name: 'Legacy No 3D',
+    units: [
+      {
+        name: 'Old Bot',
+        type: 'infantry',
+        base: 'infantry',
+        displayWidth: 24,
+        angleOffset: 0,
+        pixels: [[0, 0, '#ffffff']],
+      },
+    ],
+  };
+  const fromLegacy = deserializeProject(legacy);
+  assert.equal(fromLegacy.units[0].source3d, null);
+  assert.equal(isDefaultView3d(fromLegacy.units[0].view3d), true);
+});
+
+test('validateUnit and deserializeProject reject malformed source3d and view3d', () => {
+  const valid = createUnit({
+    name: 'Alpha',
+    gridSize: 16,
+    pixels: new Map([['0,0', '#ffffff']]),
+  });
+
+  // source3d validation
+  assert.match(validateUnit({ ...valid, source3d: 'bad' }), /source3d must be an object/);
+  assert.match(validateUnit({ ...valid, source3d: { filename: '', glbBase64: 'AAAA' } }), /filename/);
+  assert.match(
+    validateUnit({ ...valid, source3d: { filename: 'a'.repeat(MAX_SOURCE3D_FILENAME + 1), glbBase64: 'AAAA' } }),
+    /filename/
+  );
+  assert.match(validateUnit({ ...valid, source3d: { filename: 'a.glb', glbBase64: '' } }), /non-empty base64/);
+  assert.match(validateUnit({ ...valid, source3d: { filename: 'a.glb', glbBase64: 'not!valid' } }), /not valid base64/);
+  assert.match(
+    validateUnit({ ...valid, source3d: { filename: 'a.glb', glbBase64: 'A'.repeat(MAX_SOURCE3D_BASE64 + 4) } }),
+    /exceeds maximum length/
+  );
+
+  // view3d validation
+  const def = createDefaultView3d();
+  assert.match(validateUnit({ ...valid, view3d: { ...def, cameraPreset: 'side' } }), /cameraPreset/);
+  assert.match(validateUnit({ ...valid, view3d: { ...def, cameraPos: [1, 2] } }), /cameraPos/);
+  assert.match(validateUnit({ ...valid, view3d: { ...def, cameraTarget: [NaN, 0, 0] } }), /cameraTarget/);
+  assert.match(validateUnit({ ...valid, view3d: { ...def, cameraZoom: 0 } }), /cameraZoom/);
+  assert.match(validateUnit({ ...valid, view3d: { ...def, modelYawDeg: Infinity } }), /modelYawDeg/);
+  assert.match(validateUnit({ ...valid, view3d: { ...def, modelOffset: [0, 0] } }), /modelOffset/);
+  assert.match(validateUnit({ ...valid, view3d: { ...def, modelScale: 0.05 } }), /modelScale/);
+  assert.match(validateUnit({ ...valid, view3d: { ...def, modelScale: 6 } }), /modelScale/);
+  assert.match(validateUnit({ ...valid, view3d: { ...def, clipIndex: -1 } }), /clipIndex/);
+  assert.match(validateUnit({ ...valid, view3d: { ...def, clipScrub: 1.5 } }), /clipScrub/);
+  assert.match(validateUnit({ ...valid, view3d: { ...def, captureFrames: 25 } }), /captureFrames/);
+  assert.match(validateUnit({ ...valid, view3d: { ...def, supersample: 3 } }), /supersample/);
+  assert.match(validateUnit({ ...valid, view3d: { ...def, alphaThreshold: 0 } }), /alphaThreshold/);
+  assert.match(validateUnit({ ...valid, view3d: { ...def, alphaThreshold: 256 } }), /alphaThreshold/);
+  assert.match(validateUnit({ ...valid, view3d: { ...def, alphaThreshold: 128.5 } }), /alphaThreshold/);
+
+  // deserializeProject rejects malformed source3d / view3d
+  const baseProj = {
+    format: PROJECT_FORMAT,
+    version: 1,
+    name: 'Bad 3D Pack',
+    units: [
+      {
+        name: 'Alpha',
+        type: 'tank',
+        base: 'tank',
+        displayWidth: 36,
+        angleOffset: 0,
+        pixels: [[0, 0, '#ffffff']],
+      },
+    ],
+  };
+  assert.throws(
+    () => deserializeProject({ ...baseProj, units: [{ ...baseProj.units[0], source3d: { filename: 'x.glb', glbBase64: '!!!' } }] }),
+    /not valid base64/
+  );
+  assert.throws(
+    () => deserializeProject({ ...baseProj, units: [{ ...baseProj.units[0], view3d: 'nope' }] }),
+    /view3d must be an object/
+  );
+  assert.throws(
+    () => deserializeProject({ ...baseProj, units: [{ ...baseProj.units[0], view3d: { modelScale: 99 } }] }),
+    /modelScale/
+  );
+  assert.throws(
+    () => deserializeProject({ ...baseProj, units: [{ ...baseProj.units[0], view3d: { cameraPos: [1, 2] } }] }),
+    /cameraPos/
+  );
+  assert.throws(
+    () => deserializeProject({ ...baseProj, units: [{ ...baseProj.units[0], view3d: { cameraPos: 'bad' } }] }),
+    /cameraPos/
+  );
+  assert.throws(
+    () => deserializeProject({ ...baseProj, units: [{ ...baseProj.units[0], view3d: { modelOffset: [1, 2] } }] }),
+    /modelOffset/
+  );
+});
+
+test('duplicateUnit deep-clones source3d and view3d independently', () => {
+  const original = createUnit({
+    name: 'Mech',
+    gridSize: 16,
+    pixels: new Map([['1,1', '#ffffff']]),
+    source3d: { filename: 'mech.glb', glbBase64: 'AAAA' },
+    view3d: {
+      cameraPreset: 'top',
+      cameraPos: [0, 5, 0],
+      cameraTarget: [0, 0, 0],
+      cameraZoom: 1.8,
+      modelYawDeg: 45,
+      modelOffset: [0.5, 0, -0.5],
+      modelScale: 2,
+      clipIndex: 1,
+      clipScrub: 0.25,
+      captureFrames: 8,
+    },
+  });
+
+  const copy = duplicateUnit(original, 'Mech Copy');
+  assert.deepEqual(copy.source3d, original.source3d);
+  assert.notEqual(copy.source3d, original.source3d);
+  assert.deepEqual(copy.view3d, original.view3d);
+  assert.notEqual(copy.view3d, original.view3d);
+  assert.notEqual(copy.view3d.cameraPos, original.view3d.cameraPos);
+  assert.notEqual(copy.view3d.cameraTarget, original.view3d.cameraTarget);
+  assert.notEqual(copy.view3d.modelOffset, original.view3d.modelOffset);
+
+  copy.source3d.filename = 'other.glb';
+  copy.view3d.cameraPos[1] = 10;
+  copy.view3d.cameraTarget[0] = 3;
+  copy.view3d.modelOffset[2] = 9;
+  assert.equal(original.source3d.filename, 'mech.glb');
+  assert.equal(original.view3d.cameraPos[1], 5);
+  assert.equal(original.view3d.cameraTarget[0], 0);
+  assert.equal(original.view3d.modelOffset[2], -0.5);
+});
+
+test('128x128 grid size resizes, downsamples exported voxels to 0..63, and enforces 8 MiB export cap', () => {
+  assert.equal(MAX_EXPORT_BYTES, 8 * 1024 * 1024);
+  assert.deepEqual(SUPERSAMPLE_OPTIONS, [1, 2, 4]);
+
+  const unit16 = createUnit({
+    name: 'HiRes Tank',
+    type: 'tank',
+    base: 'tank',
+    gridSize: 16,
+    pixels: new Map([['0,0', '#ffffff']]),
+  });
+  const up128 = resizeUnitGrid(unit16, 128);
+  assert.equal(up128.size, 64); // 8x8 block
+  assert.equal(up128.get('7,7'), '#ffffff');
+  assert.equal(up128.has('8,8'), false);
+
+  // Build a 128x128 unit with pixels that collide into the same 64x64 cell plus far corner (127,127)
+  const hiResUnit = createUnit({
+    name: 'HiRes Tank',
+    type: 'tank',
+    base: 'tank',
+    gridSize: 128,
+    pixels: new Map([
+      ['0,0', '#ffffff'],
+      ['1,0', '#e0e0e0'],
+      ['0,1', '#d0d0d0'],
+      ['1,1', '#c0c0c0'],
+      ['126,127', '#909090'],
+      ['127,127', '#808080'],
+    ]),
+  });
+  assert.equal(validateUnit(hiResUnit), null);
+
+  const project = createProject({ name: 'HiRes Pack', units: [hiResUnit] });
+  const { manifest, files } = buildExportPackage(project, {
+    'hires-tank': 'data:image/png;base64,AAA=',
+  });
+  assert.equal(manifest.files.length, 4);
+  assert.deepEqual(files['content/models/hires-tank.json'].parts[0].cells, [
+    { x: 0, y: 0, z: 0 },
+    { x: 63, y: 63, z: 0 },
+  ]);
+
+  // MAX_EXPORT_BYTES rejection (> 8 MiB total)
+  const oversizedPng = `data:image/png;base64,${'A'.repeat(MAX_EXPORT_BYTES + 100)}`;
+  assert.throws(
+    () => buildExportPackage(project, { 'hires-tank': oversizedPng }),
+    /exceeds maximum of .*8 MiB/
+  );
+});
+
+test('view3d supersample and alphaThreshold default cleanly for legacy v1 and reject invalid values on deserialize', () => {
+  const def = createDefaultView3d();
+  assert.equal(def.supersample, 2);
+  assert.equal(def.alphaThreshold, 128);
+  assert.equal(isDefaultView3d({ ...def, supersample: 1 }), false);
+  assert.equal(isDefaultView3d({ ...def, alphaThreshold: 100 }), false);
+
+  const legacyWithoutCapture = {
+    format: PROJECT_FORMAT,
+    version: 1,
+    name: 'Legacy View3D Pack',
+    units: [
+      {
+        name: 'Alpha',
+        type: 'tank',
+        base: 'tank',
+        displayWidth: 36,
+        angleOffset: 0,
+        pixels: [[0, 0, '#ffffff']],
+        view3d: {
+          cameraPreset: 'top',
+          modelYawDeg: 90,
+        },
+      },
+    ],
+  };
+  const hydrated = deserializeProject(legacyWithoutCapture);
+  assert.equal(hydrated.units[0].view3d.supersample, 2);
+  assert.equal(hydrated.units[0].view3d.alphaThreshold, 128);
+
+  assert.throws(
+    () =>
+      deserializeProject({
+        ...legacyWithoutCapture,
+        units: [{ ...legacyWithoutCapture.units[0], view3d: { supersample: 8 } }],
+      }),
+    /supersample/
+  );
+  assert.throws(
+    () =>
+      deserializeProject({
+        ...legacyWithoutCapture,
+        units: [{ ...legacyWithoutCapture.units[0], view3d: { alphaThreshold: 0 } }],
+      }),
+    /alphaThreshold/
+  );
+});
+
+test('view3d teamSplitMode round-trips, omits default, handles legacy compat, and rejects invalid values', () => {
+  assert.deepEqual(TEAM_SPLIT_MODES, ['off', 'grayscale', 'material']);
+  const def = createDefaultView3d();
+  assert.equal(def.teamSplitMode, 'off');
+  assert.equal(isDefaultView3d({ ...def, teamSplitMode: 'grayscale' }), false);
+  assert.equal(isDefaultView3d({ ...def, teamSplitMode: 'material' }), false);
+
+  // Default unit omits view3d on serialize
+  const defaultProj = createProject({
+    name: 'Default Split Pack',
+    units: [
+      {
+        name: 'Plain Tank',
+        type: 'tank',
+        base: 'tank',
+        gridSize: 16,
+        pixels: new Map([['1,1', '#ffffff']]),
+        view3d: { ...def, teamSplitMode: 'off' },
+      },
+    ],
+  });
+  assert.equal(serializeProject(defaultProj).units[0].view3d, undefined);
+
+  // Non-default teamSplitMode round-trips
+  const splitProj = createProject({
+    name: 'Split Pack',
+    units: [
+      {
+        name: 'Gray Tank',
+        type: 'tank',
+        base: 'tank',
+        gridSize: 16,
+        pixels: new Map([['1,1', '#d0d0d0']]),
+        view3d: { ...def, teamSplitMode: 'grayscale' },
+      },
+      {
+        name: 'Mat Tank',
+        type: 'tank',
+        base: 'tank',
+        gridSize: 16,
+        pixels: new Map([['2,2', '#d0d0d0']]),
+        view3d: { ...def, teamSplitMode: 'material' },
+      },
+    ],
+  });
+  const hydrated = deserializeProject(JSON.stringify(serializeProject(splitProj)));
+  assert.equal(hydrated.units[0].view3d.teamSplitMode, 'grayscale');
+  assert.equal(hydrated.units[1].view3d.teamSplitMode, 'material');
+
+  // Legacy project without teamSplitMode defaults to 'off'
+  const legacy = {
+    format: PROJECT_FORMAT,
+    version: 1,
+    name: 'Legacy Split Pack',
+    units: [
+      {
+        name: 'Old Unit',
+        type: 'tank',
+        base: 'tank',
+        displayWidth: 36,
+        angleOffset: 0,
+        pixels: [[0, 0, '#ffffff']],
+        view3d: { cameraPreset: 'top' },
+      },
+    ],
+  };
+  assert.equal(deserializeProject(legacy).units[0].view3d.teamSplitMode, 'off');
+
+  // Invalid teamSplitMode rejected in validateUnit and deserializeProject
+  assert.match(
+    validateUnit({ ...hydrated.units[0], view3d: { ...def, teamSplitMode: 'auto' } }),
+    /teamSplitMode/
+  );
+  assert.throws(
+    () =>
+      deserializeProject({
+        ...legacy,
+        units: [{ ...legacy.units[0], view3d: { teamSplitMode: 'invalid' } }],
+      }),
+    /teamSplitMode/
   );
 });

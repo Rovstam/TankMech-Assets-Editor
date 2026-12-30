@@ -50,14 +50,13 @@ function measureTextureSize(tex) {
   return { w, h };
 }
 
-function rgbToHex(r, g, b) {
-  return `#${r.toString(16).padStart(2, '0')}${g.toString(16).padStart(2, '0')}${b.toString(16).padStart(2, '0')}`;
-}
-
-function createViewport3D(containerEl) {
+function createViewport3D(containerEl, options) {
   if (!containerEl) {
     throw new Error('viewport3d: container element is required');
   }
+  const onCameraChange = options && typeof options.onCameraChange === 'function'
+    ? options.onCameraChange
+    : null;
 
   const renderer = new THREE.WebGLRenderer({
     antialias: true,
@@ -123,6 +122,203 @@ function createViewport3D(containerEl) {
   let activeClipAction = null;
   let active = false;
   let rafId = null;
+  let modelTransform = {
+    modelYawDeg: 0,
+    modelOffset: [0, 0, 0],
+    modelScale: 1,
+  };
+  let teamPreview = {
+    enabled: false,
+    teamColor: null,
+    splitMode: 'off',
+  };
+  let previewSuspended = false;
+
+  const PREVIEW_HEX_RE = /^#[0-9a-f]{6}$/i;
+
+  function forEachModelMaterial(root, fn) {
+    if (!root) return;
+    root.traverse((obj) => {
+      if (!obj.isMesh) return;
+      const matList = Array.isArray(obj.material)
+        ? obj.material
+        : obj.material
+          ? [obj.material]
+          : [];
+      for (const mat of matList) {
+        if (mat) fn(obj, mat);
+      }
+    });
+  }
+
+  function restoreOriginalMaterialColors() {
+    if (!currentModel || !currentModel.userData || !currentModel.userData.isGlbWrapper) return;
+    forEachModelMaterial(currentModel, (_obj, mat) => {
+      if (mat.color && mat.userData && mat.userData.origColor) {
+        mat.color.copy(mat.userData.origColor);
+      }
+    });
+  }
+
+  function applyTeamPreviewToCurrent() {
+    if (previewSuspended) return;
+    if (!currentModel || !currentModel.userData || !currentModel.userData.isGlbWrapper) return;
+    const rawHex = typeof teamPreview.teamColor === 'string' ? teamPreview.teamColor.trim() : '';
+    const hasValidColor = PREVIEW_HEX_RE.test(rawHex);
+    const shouldTint = Boolean(teamPreview.enabled && hasValidColor);
+    const tintColor = shouldTint ? new THREE.Color(rawHex) : null;
+    const mode = teamPreview.splitMode || 'off';
+    const scratch = new THREE.Color();
+
+    forEachModelMaterial(currentModel, (obj, mat) => {
+      if (!mat.color) return;
+      if (!mat.userData) mat.userData = {};
+      if (!mat.userData.origColor) {
+        mat.userData.origColor = mat.color.clone();
+      }
+      const orig = mat.userData.origColor;
+      if (!shouldTint) {
+        mat.color.copy(orig);
+        return;
+      }
+      if (mode === 'material' && obj.userData && obj.userData.materialRole === 'trim') {
+        mat.color.copy(orig);
+        return;
+      }
+      scratch.copy(orig);
+      if (mode === 'grayscale' || mode === 'material') {
+        const lum = 0.2126 * scratch.r + 0.7152 * scratch.g + 0.0722 * scratch.b;
+        scratch.setRGB(lum, lum, lum);
+      }
+      scratch.multiply(tintColor);
+      mat.color.copy(scratch);
+    });
+  }
+
+  function setTeamPreview(next) {
+    if (!next || typeof next !== 'object') return;
+    teamPreview = {
+      enabled: Boolean(next.enabled),
+      teamColor: typeof next.teamColor === 'string' ? next.teamColor.trim() : null,
+      splitMode: next.splitMode === 'grayscale' || next.splitMode === 'material' ? next.splitMode : 'off',
+    };
+    applyTeamPreviewToCurrent();
+    renderOnce();
+  }
+
+  function inspectMeshRoles(root) {
+    const captureApi = window.TankMechEditor && window.TankMechEditor.capture;
+    const materialRoles = new Map();
+    let teamCount = 0;
+    let trimCount = 0;
+    root.traverse((obj) => {
+      if (!obj.isMesh) return;
+      const isArray = Array.isArray(obj.material);
+      const firstMat = isArray ? obj.material[0] : obj.material;
+      const materialName = firstMat && typeof firstMat.name === 'string' ? firstMat.name : '';
+      const meshName = typeof obj.name === 'string' ? obj.name : '';
+      const hasEmissive = Boolean(
+        firstMat &&
+        firstMat.emissive &&
+        (firstMat.emissive.r > 0.02 || firstMat.emissive.g > 0.02 || firstMat.emissive.b > 0.02) &&
+        (firstMat.emissiveIntensity === undefined || firstMat.emissiveIntensity > 0)
+      ) || Boolean(firstMat && firstMat.emissiveMap);
+      const isTransparent = Boolean(
+        firstMat && (firstMat.transparent || (typeof firstMat.opacity === 'number' && firstMat.opacity < 0.99))
+      );
+      const role = captureApi && typeof captureApi.classifyMaterialRole === 'function'
+        ? captureApi.classifyMaterialRole({ materialName, meshName, hasEmissive, isTransparent })
+        : 'team';
+
+      // Avoid mutating a shared THREE.Material instance across meshes with different roles
+      if (isArray) {
+        const nextMats = obj.material.slice();
+        let cloned = false;
+        for (let i = 0; i < nextMats.length; i++) {
+          const mat = nextMats[i];
+          if (!mat) continue;
+          const prevRole = materialRoles.get(mat);
+          if (prevRole !== undefined && prevRole !== role && typeof mat.clone === 'function') {
+            const copy = mat.clone();
+            nextMats[i] = copy;
+            materialRoles.set(copy, role);
+            cloned = true;
+          } else if (prevRole === undefined) {
+            materialRoles.set(mat, role);
+          }
+        }
+        if (cloned) obj.material = nextMats;
+      } else if (obj.material) {
+        const prevRole = materialRoles.get(obj.material);
+        if (prevRole !== undefined && prevRole !== role && typeof obj.material.clone === 'function') {
+          const copy = obj.material.clone();
+          obj.material = copy;
+          materialRoles.set(copy, role);
+        } else if (prevRole === undefined) {
+          materialRoles.set(obj.material, role);
+        }
+      }
+
+      if (!obj.userData) obj.userData = {};
+      obj.userData.materialRole = role;
+      if (role === 'trim') {
+        trimCount++;
+      } else {
+        teamCount++;
+      }
+    });
+    return { teamCount, trimCount };
+  }
+
+  function getCameraState() {
+    return {
+      cameraPreset: currentPreset,
+      cameraPos: [activeCam.position.x, activeCam.position.y, activeCam.position.z],
+      cameraTarget: [controls.target.x, controls.target.y, controls.target.z],
+      cameraZoom: activeCam === orthoCam ? activeCam.zoom : 1,
+    };
+  }
+
+  controls.addEventListener('end', () => {
+    if (onCameraChange) {
+      onCameraChange(getCameraState());
+    }
+  });
+
+  function applyModelTransformToCurrent() {
+    if (!currentModel || !currentModel.userData || !currentModel.userData.isGlbWrapper) return;
+    currentModel.rotation.y = (modelTransform.modelYawDeg * Math.PI) / 180;
+    currentModel.position.set(
+      modelTransform.modelOffset[0],
+      modelTransform.modelOffset[1],
+      modelTransform.modelOffset[2]
+    );
+    currentModel.scale.setScalar(modelTransform.modelScale);
+  }
+
+  function setModelTransform(next) {
+    if (!next || typeof next !== 'object') return;
+    const yaw = typeof next.modelYawDeg === 'number' && Number.isFinite(next.modelYawDeg)
+      ? next.modelYawDeg
+      : 0;
+    const offset = Array.isArray(next.modelOffset) && next.modelOffset.length === 3
+      ? [
+          Number.isFinite(next.modelOffset[0]) ? next.modelOffset[0] : 0,
+          Number.isFinite(next.modelOffset[1]) ? next.modelOffset[1] : 0,
+          Number.isFinite(next.modelOffset[2]) ? next.modelOffset[2] : 0,
+        ]
+      : [0, 0, 0];
+    const scale = typeof next.modelScale === 'number' && Number.isFinite(next.modelScale)
+      ? Math.max(0.1, Math.min(5, next.modelScale))
+      : 1;
+    modelTransform = {
+      modelYawDeg: yaw,
+      modelOffset: offset,
+      modelScale: scale,
+    };
+    applyModelTransformToCurrent();
+    renderOnce();
+  }
 
   function renderOnce() {
     renderer.render(scene, activeCam);
@@ -169,10 +365,41 @@ function createViewport3D(containerEl) {
     }
 
     controls.object = activeCam;
+    activeCam.zoom = 1;
+    activeCam.updateProjectionMatrix();
     controls.target.copy(target);
     controls.enableRotate = currentPreset !== 'top';
     controls.update();
     activeCam.lookAt(target);
+    renderOnce();
+  }
+
+  function applyCameraState(view3d) {
+    if (!view3d || typeof view3d !== 'object') return;
+    setCameraPreset(view3d.cameraPreset);
+    if (
+      Array.isArray(view3d.cameraPos) &&
+      view3d.cameraPos.length === 3 &&
+      Number.isFinite(view3d.cameraPos[0]) &&
+      Number.isFinite(view3d.cameraPos[1]) &&
+      Number.isFinite(view3d.cameraPos[2])
+    ) {
+      activeCam.position.set(view3d.cameraPos[0], view3d.cameraPos[1], view3d.cameraPos[2]);
+    }
+    if (
+      Array.isArray(view3d.cameraTarget) &&
+      view3d.cameraTarget.length === 3 &&
+      Number.isFinite(view3d.cameraTarget[0]) &&
+      Number.isFinite(view3d.cameraTarget[1]) &&
+      Number.isFinite(view3d.cameraTarget[2])
+    ) {
+      controls.target.set(view3d.cameraTarget[0], view3d.cameraTarget[1], view3d.cameraTarget[2]);
+    }
+    if (typeof view3d.cameraZoom === 'number' && Number.isFinite(view3d.cameraZoom) && view3d.cameraZoom > 0) {
+      activeCam.zoom = activeCam === orthoCam ? view3d.cameraZoom : 1;
+    }
+    activeCam.updateProjectionMatrix();
+    controls.update();
     renderOnce();
   }
 
@@ -332,8 +559,12 @@ function createViewport3D(containerEl) {
             }
 
             const wrapper = new THREE.Group();
+            wrapper.userData.isGlbWrapper = true;
             wrapper.add(root);
+            const materialSummary = inspectMeshRoles(root);
             currentModel = wrapper;
+            applyModelTransformToCurrent();
+            applyTeamPreviewToCurrent();
             modelRoot.add(currentModel);
 
             clips = loadedClips;
@@ -363,6 +594,7 @@ function createViewport3D(containerEl) {
               stats,
               budget,
               clipNames,
+              materialSummary,
             });
           } catch (err) {
             reject(err);
@@ -401,56 +633,195 @@ function createViewport3D(containerEl) {
     return true;
   }
 
-  function captureToPixels(gridSize) {
-    const size = Number.isInteger(gridSize) && gridSize > 0 ? gridSize : 16;
-    const prevGridVisible = gridHelper.visible;
-    gridHelper.visible = false;
-    renderer.setClearColor(0x000000, 0);
-    renderer.clear();
-    renderer.render(scene, activeCam);
-
-    const glCanvas = renderer.domElement;
-    const off = document.createElement('canvas');
-    off.width = size;
-    off.height = size;
-    const ctx = off.getContext('2d');
-    const pixels = new Map();
-
-    if (ctx && glCanvas.width > 0 && glCanvas.height > 0) {
-      ctx.imageSmoothingEnabled = false;
-      ctx.clearRect(0, 0, size, size);
-
-      // Crop centered square from the 3D canvas so sprites aren't squished
-      const side = Math.min(glCanvas.width, glCanvas.height);
-      const sx = Math.floor((glCanvas.width - side) / 2);
-      const sy = Math.floor((glCanvas.height - side) / 2);
-      ctx.drawImage(glCanvas, sx, sy, side, side, 0, 0, size, size);
-
-      const data = ctx.getImageData(0, 0, size, size).data;
-      for (let y = 0; y < size; y++) {
-        for (let x = 0; x < size; x++) {
-          const i = (y * size + x) * 4;
-          if (data[i + 3] >= 128) {
-            pixels.set(`${x},${y}`, rgbToHex(data[i], data[i + 1], data[i + 2]));
-          }
-        }
-      }
+  function captureToPixels(gridSize, options) {
+    const captureApi = window.TankMechEditor && window.TankMechEditor.capture;
+    if (!captureApi || typeof captureApi.downsampleRgbaToPixels !== 'function') {
+      throw new Error('capture module is not loaded');
     }
 
-    gridHelper.visible = prevGridVisible;
-    renderOnce();
+    const size = Number.isInteger(gridSize) && gridSize > 0 ? gridSize : 16;
+    const opts = options && typeof options === 'object' ? options : {};
+    const requestedFactor = Number(opts.supersample);
+    const factor = captureApi.SUPERSAMPLE_OPTIONS.includes(requestedFactor)
+      ? requestedFactor
+      : captureApi.DEFAULT_SUPERSAMPLE;
+    const alphaThreshold = typeof opts.alphaThreshold === 'number' && Number.isFinite(opts.alphaThreshold)
+      ? Math.min(255, Math.max(1, Math.round(opts.alphaThreshold)))
+      : captureApi.DEFAULT_ALPHA_THRESHOLD;
+    const captureSize = Math.min(1024, Math.max(size, size * factor));
+
+    const prevGridVisible = gridHelper.visible;
+    const prevPixelRatio = renderer.getPixelRatio();
+    const prevSize = new THREE.Vector2();
+    renderer.getSize(prevSize);
+    const prevOrtho = {
+      left: orthoCam.left,
+      right: orthoCam.right,
+      top: orthoCam.top,
+      bottom: orthoCam.bottom,
+    };
+    const prevPerspAspect = perspCam.aspect;
+
+    let pixels = new Map();
+    const wasSuspended = previewSuspended;
+    try {
+      previewSuspended = true;
+      restoreOriginalMaterialColors();
+      gridHelper.visible = false;
+      renderer.setPixelRatio(1);
+      renderer.setSize(captureSize, captureSize, false);
+
+      orthoCam.left = -orthoFrustum;
+      orthoCam.right = orthoFrustum;
+      orthoCam.top = orthoFrustum;
+      orthoCam.bottom = -orthoFrustum;
+      orthoCam.updateProjectionMatrix();
+
+      perspCam.aspect = 1;
+      perspCam.updateProjectionMatrix();
+
+      renderer.setClearColor(0x000000, 0);
+      renderer.clear();
+      renderer.render(scene, activeCam);
+
+      const glCanvas = renderer.domElement;
+      const off = document.createElement('canvas');
+      off.width = captureSize;
+      off.height = captureSize;
+      const ctx = off.getContext('2d');
+
+      if (ctx && glCanvas.width > 0 && glCanvas.height > 0) {
+        ctx.clearRect(0, 0, captureSize, captureSize);
+        ctx.drawImage(glCanvas, 0, 0, captureSize, captureSize);
+        const data = ctx.getImageData(0, 0, captureSize, captureSize).data;
+        pixels = captureApi.downsampleRgbaToPixels(data, captureSize, captureSize, size, {
+          alphaThreshold,
+        });
+      }
+    } finally {
+      gridHelper.visible = prevGridVisible;
+      renderer.setPixelRatio(prevPixelRatio);
+      if (prevSize.x > 0 && prevSize.y > 0) {
+        renderer.setSize(prevSize.x, prevSize.y, false);
+      }
+      orthoCam.left = prevOrtho.left;
+      orthoCam.right = prevOrtho.right;
+      orthoCam.top = prevOrtho.top;
+      orthoCam.bottom = prevOrtho.bottom;
+      orthoCam.updateProjectionMatrix();
+
+      perspCam.aspect = prevPerspAspect;
+      perspCam.updateProjectionMatrix();
+
+      previewSuspended = wasSuspended;
+      applyTeamPreviewToCurrent();
+      renderOnce();
+    }
+
     return pixels;
   }
 
-  function captureClipToFrames(clipIndex, frameCount, gridSize) {
+  function captureSplitToPixels(gridSize, options) {
+    const captureApi = window.TankMechEditor && window.TankMechEditor.capture;
+    if (!captureApi || typeof captureApi.downsampleRgbaToPixels !== 'function') {
+      throw new Error('capture module is not loaded');
+    }
+
+    const opts = options && typeof options === 'object' ? options : {};
+    const mode = opts.teamSplitMode === 'grayscale' || opts.teamSplitMode === 'material'
+      ? opts.teamSplitMode
+      : 'off';
+
+    if (mode === 'off') {
+      return { body: captureToPixels(gridSize, opts), trim: null };
+    }
+    if (mode === 'grayscale' || !currentModel || !currentModel.userData || !currentModel.userData.isGlbWrapper) {
+      return { body: captureApi.grayscalePixels(captureToPixels(gridSize, opts)), trim: null };
+    }
+
+    const teamMeshes = [];
+    const trimMeshes = [];
+    const savedState = [];
+    currentModel.traverse((obj) => {
+      if (!obj.isMesh) return;
+      savedState.push({ obj, visible: obj.visible, material: obj.material });
+      if (obj.userData && obj.userData.materialRole === 'trim') {
+        trimMeshes.push(obj);
+      } else {
+        teamMeshes.push(obj);
+      }
+    });
+
+    const holdoutMat = new THREE.MeshBasicMaterial({ colorWrite: false, depthWrite: true });
+    let body = new Map();
+    let trim = new Map();
+    const wasSuspended = previewSuspended;
+    try {
+      previewSuspended = true;
+      restoreOriginalMaterialColors();
+
+      // Pass 1 (Body): hide trim meshes, capture team meshes as grayscale
+      for (const mesh of trimMeshes) mesh.visible = false;
+      for (const mesh of teamMeshes) mesh.visible = true;
+      body = captureApi.grayscalePixels(captureToPixels(gridSize, opts));
+
+      // Pass 2 (Trim): render trim in full color occluded by team Z-buffer holdout
+      if (trimMeshes.length > 0 && !opts.skipTrim) {
+        for (const mesh of trimMeshes) mesh.visible = true;
+        for (const mesh of teamMeshes) {
+          mesh.visible = true;
+          mesh.material = holdoutMat;
+        }
+        trim = captureToPixels(gridSize, opts);
+      } else if (opts.skipTrim) {
+        trim = null;
+      }
+    } finally {
+      for (const entry of savedState) {
+        entry.obj.visible = entry.visible;
+        entry.obj.material = entry.material;
+      }
+      holdoutMat.dispose();
+      previewSuspended = wasSuspended;
+      applyTeamPreviewToCurrent();
+      renderOnce();
+    }
+
+    return { body, trim };
+  }
+
+  function captureClipToFrames(clipIndex, frameCount, gridSize, options) {
     const count = Math.max(1, Math.min(24, Math.floor(Number(frameCount) || 1)));
     const frames = [];
     for (let i = 0; i < count; i++) {
       const t = count === 1 ? 0 : i / count;
       setGlbClip(clipIndex, t);
-      frames.push(captureToPixels(gridSize));
+      frames.push(captureToPixels(gridSize, options));
     }
     return frames;
+  }
+
+  function captureClipSplitToFrames(clipIndex, frameCount, gridSize, options) {
+    const opts = options && typeof options === 'object' ? options : {};
+    const mode = opts.teamSplitMode === 'grayscale' || opts.teamSplitMode === 'material'
+      ? opts.teamSplitMode
+      : 'off';
+    const count = Math.max(1, Math.min(24, Math.floor(Number(frameCount) || 1)));
+    const frames = [];
+    let trim = null;
+
+    for (let i = 0; i < count; i++) {
+      const t = count === 1 ? 0 : i / count;
+      setGlbClip(clipIndex, t);
+      const splitOpts = mode === 'material' && i > 0 ? { ...opts, skipTrim: true } : opts;
+      const res = captureSplitToPixels(gridSize, splitOpts);
+      frames.push(res.body);
+      if (i === 0 && mode === 'material' && res.trim !== null) {
+        trim = res.trim;
+      }
+    }
+
+    return { frames, trim };
   }
 
   function tick() {
@@ -483,11 +854,17 @@ function createViewport3D(containerEl) {
   return {
     resize,
     setCameraPreset,
+    getCameraState,
+    applyCameraState,
+    setModelTransform,
+    setTeamPreview,
     showUnitVoxels,
     loadGlb,
     setGlbClip,
     captureToPixels,
+    captureSplitToPixels,
     captureClipToFrames,
+    captureClipSplitToFrames,
     setActive,
   };
 }

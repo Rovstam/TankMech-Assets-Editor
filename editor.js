@@ -72,6 +72,13 @@
   const importGlbBtn = document.getElementById('import-glb');
   const importGlbInput = document.getElementById('import-glb-input');
   const showVoxels3dBtn = document.getElementById('show-voxels-3d');
+  const clearGlbBtn = document.getElementById('clear-glb');
+  const glbYawEl = document.getElementById('glb-yaw');
+  const glbScaleEl = document.getElementById('glb-scale');
+  const glbOffsetXEl = document.getElementById('glb-offset-x');
+  const glbOffsetYEl = document.getElementById('glb-offset-y');
+  const glbOffsetZEl = document.getElementById('glb-offset-z');
+  const glbResetViewBtn = document.getElementById('glb-reset-view');
   const capture2dBtn = document.getElementById('capture-2d');
   const glbAnimSectionEl = document.getElementById('glb-anim-section');
   const glbClipEl = document.getElementById('glb-clip');
@@ -79,11 +86,19 @@
   const glbCaptureFramesEl = document.getElementById('glb-capture-frames');
   const glbCaptureClipBtn = document.getElementById('glb-capture-clip');
   const glbBudgetEl = document.getElementById('glb-budget');
+  const captureTargetClipEl = document.getElementById('capture-target-clip');
+  const captureSupersampleEl = document.getElementById('capture-supersample');
+  const captureAlphaThresholdEl = document.getElementById('capture-alpha-threshold');
+  const captureAlphaValueEl = document.getElementById('capture-alpha-value');
+  const captureTeamSplitEl = document.getElementById('capture-team-split');
+  const preview3dTeamTintEl = document.getElementById('preview-3d-team-tint');
+  const glbMaterialSummaryEl = document.getElementById('glb-material-summary');
 
   let activeMode = '2d';
   let viewport3d = null;
   let viewport3dError = null;
   let hasGlbLoaded = false;
+  let glbLoadToken = 0;
 
   let project = projectApi.createProject();
   let activeIndex = 0;
@@ -277,6 +292,9 @@
       animPlayBtn.disabled = clip.frames.length < 2 && !isPlaying;
       animPlayBtn.textContent = isPlaying ? 'Pause' : 'Play';
       animPlayBtn.classList.toggle('active', isPlaying);
+    }
+    if (captureTargetClipEl) {
+      captureTargetClipEl.value = activeClip;
     }
   }
 
@@ -514,6 +532,7 @@
     renderPreview();
     syncPaintWarning();
     syncHistoryButtons();
+    sync3dControls(unit);
   }
 
   function renderUnitList() {
@@ -545,7 +564,8 @@
 
         const badge = document.createElement('span');
         badge.className = 'unit-badge';
-        badge.textContent = projectApi.UNIT_TYPE_LABELS[unit.type] || unit.type;
+        const typeLabel = projectApi.UNIT_TYPE_LABELS[unit.type] || unit.type;
+        badge.textContent = unit.source3d ? `${typeLabel} · 3D` : typeLabel;
 
         item.append(nameSpan, badge);
         item.addEventListener('click', () => {
@@ -555,6 +575,7 @@
           activeFrameIndex = 0;
           renderUnitList();
           syncUnitFields();
+          syncViewport3dToUnit(activeUnit());
         });
         unitListEl.append(item);
       }
@@ -674,6 +695,7 @@
       if (unitFilterEl) unitFilterEl.value = 'all';
       renderUnitList();
       syncUnitFields();
+      syncViewport3dToUnit(activeUnit());
       setStatus(`opened ${file.name} (${project.units.length} unit${project.units.length === 1 ? '' : 's'})`);
       log(`opened project ${file.name} (${project.units.length} units)`);
     } catch (error) {
@@ -706,6 +728,7 @@
     activeFrameIndex = 0;
     renderUnitList();
     syncUnitFields();
+    syncViewport3dToUnit(activeUnit());
     setStatus(`added ${nextUnit.name}`);
   });
 
@@ -724,6 +747,7 @@
     activeFrameIndex = 0;
     renderUnitList();
     syncUnitFields();
+    syncViewport3dToUnit(activeUnit());
     setStatus(`duplicated ${source.name}`);
   });
 
@@ -744,6 +768,7 @@
     activeFrameIndex = 0;
     renderUnitList();
     syncUnitFields();
+    syncViewport3dToUnit(activeUnit());
     setStatus(`deleted ${target.name}`);
   });
 
@@ -808,6 +833,7 @@
       previewTeamCustomEl.hidden = previewTeamId !== 'custom';
     }
     renderPreview();
+    sync3dTeamPreview();
   });
 
   previewTeamCustomEl?.addEventListener('input', () => {
@@ -815,6 +841,7 @@
     if (!normalized) return;
     previewTeamCustomColor = normalized;
     renderPreview();
+    sync3dTeamPreview();
   });
 
   for (const button of document.querySelectorAll('.tools button[data-layer]')) {
@@ -1032,6 +1059,178 @@
 
   // --- 3D viewport & .glb import ------------------------------------------------------------
 
+  function ensureView3d(unit) {
+    if (!unit.view3d || typeof unit.view3d !== 'object' || Array.isArray(unit.view3d)) {
+      unit.view3d = projectApi.createDefaultView3d();
+    }
+    const def = projectApi.createDefaultView3d();
+    if (!projectApi.CAMERA_PRESETS.includes(unit.view3d.cameraPreset)) {
+      unit.view3d.cameraPreset = def.cameraPreset;
+    }
+    if (!Array.isArray(unit.view3d.modelOffset) || unit.view3d.modelOffset.length !== 3) {
+      unit.view3d.modelOffset = def.modelOffset;
+    }
+    if (typeof unit.view3d.modelYawDeg !== 'number' || !Number.isFinite(unit.view3d.modelYawDeg)) {
+      unit.view3d.modelYawDeg = def.modelYawDeg;
+    }
+    if (typeof unit.view3d.modelScale !== 'number' || !Number.isFinite(unit.view3d.modelScale)) {
+      unit.view3d.modelScale = def.modelScale;
+    }
+    if (!Number.isInteger(unit.view3d.clipIndex) || unit.view3d.clipIndex < 0) {
+      unit.view3d.clipIndex = def.clipIndex;
+    }
+    if (typeof unit.view3d.clipScrub !== 'number' || !Number.isFinite(unit.view3d.clipScrub)) {
+      unit.view3d.clipScrub = def.clipScrub;
+    }
+    if (!Number.isInteger(unit.view3d.captureFrames) || unit.view3d.captureFrames < 1 || unit.view3d.captureFrames > projectApi.MAX_FRAMES_PER_CLIP) {
+      unit.view3d.captureFrames = def.captureFrames;
+    }
+    if (!projectApi.SUPERSAMPLE_OPTIONS.includes(unit.view3d.supersample)) {
+      unit.view3d.supersample = def.supersample;
+    }
+    if (!Number.isInteger(unit.view3d.alphaThreshold) || unit.view3d.alphaThreshold < 1 || unit.view3d.alphaThreshold > 255) {
+      unit.view3d.alphaThreshold = def.alphaThreshold;
+    }
+    if (!projectApi.TEAM_SPLIT_MODES.includes(unit.view3d.teamSplitMode)) {
+      unit.view3d.teamSplitMode = def.teamSplitMode;
+    }
+    return unit.view3d;
+  }
+
+  function renderMaterialSummary(summary) {
+    if (!glbMaterialSummaryEl) return;
+    if (!summary || typeof summary !== 'object') {
+      glbMaterialSummaryEl.textContent = '';
+      glbMaterialSummaryEl.hidden = true;
+      return;
+    }
+    const teamCount = Number(summary.teamCount) || 0;
+    const trimCount = Number(summary.trimCount) || 0;
+    glbMaterialSummaryEl.textContent = `Materials: ${teamCount} body (team), ${trimCount} trim (untinted)`;
+    glbMaterialSummaryEl.hidden = false;
+  }
+
+  function sync3dTeamPreview() {
+    if (!viewport3d || typeof viewport3d.setTeamPreview !== 'function') return;
+    const unit = activeUnit();
+    const view3d = ensureView3d(unit);
+    viewport3d.setTeamPreview({
+      enabled: Boolean(preview3dTeamTintEl && preview3dTeamTintEl.checked),
+      teamColor: selectedTeamColor(),
+      splitMode: view3d.teamSplitMode,
+    });
+  }
+
+  function sync3dControls(unit) {
+    const view3d = ensureView3d(unit);
+    if (clearGlbBtn) clearGlbBtn.disabled = !unit.source3d;
+    if (showVoxels3dBtn) {
+      showVoxels3dBtn.textContent = unit.source3d && !hasGlbLoaded ? 'Show .glb' : 'Show 2D voxels';
+    }
+    if (glbYawEl) glbYawEl.value = String(view3d.modelYawDeg);
+    if (glbScaleEl) glbScaleEl.value = String(view3d.modelScale);
+    if (glbOffsetXEl) glbOffsetXEl.value = String(view3d.modelOffset[0]);
+    if (glbOffsetYEl) glbOffsetYEl.value = String(view3d.modelOffset[1]);
+    if (glbOffsetZEl) glbOffsetZEl.value = String(view3d.modelOffset[2]);
+    if (glbCaptureFramesEl) glbCaptureFramesEl.value = String(view3d.captureFrames);
+    if (captureTargetClipEl) captureTargetClipEl.value = activeClip;
+    if (captureSupersampleEl) captureSupersampleEl.value = String(view3d.supersample);
+    if (captureAlphaThresholdEl) captureAlphaThresholdEl.value = String(view3d.alphaThreshold);
+    if (captureAlphaValueEl) captureAlphaValueEl.textContent = String(view3d.alphaThreshold);
+    if (captureTeamSplitEl) captureTeamSplitEl.value = view3d.teamSplitMode;
+    for (const button of document.querySelectorAll('.panel-3d button[data-camera]')) {
+      button.classList.toggle('active', button.dataset.camera === view3d.cameraPreset);
+    }
+  }
+
+  function populateGlbClips(clipNames, view3d) {
+    if (!glbClipEl || !glbAnimSectionEl) return;
+    glbClipEl.innerHTML = '';
+    if (Array.isArray(clipNames) && clipNames.length > 0) {
+      for (let i = 0; i < clipNames.length; i++) {
+        const opt = document.createElement('option');
+        opt.value = String(i);
+        opt.textContent = clipNames[i];
+        glbClipEl.append(opt);
+      }
+      const clampedIdx = Math.max(0, Math.min(clipNames.length - 1, view3d.clipIndex || 0));
+      view3d.clipIndex = clampedIdx;
+      glbClipEl.value = String(clampedIdx);
+      const clampedScrub = Math.max(0, Math.min(1, view3d.clipScrub || 0));
+      view3d.clipScrub = clampedScrub;
+      if (glbScrubEl) glbScrubEl.value = String(clampedScrub);
+      glbAnimSectionEl.hidden = false;
+    } else {
+      glbAnimSectionEl.hidden = true;
+    }
+  }
+
+  function syncViewport3dToUnit(unit) {
+    const token = ++glbLoadToken;
+    const targetUnit = unit || activeUnit();
+    const view3d = ensureView3d(targetUnit);
+    sync3dControls(targetUnit);
+
+    if (activeMode !== '3d' || !viewport3d) {
+      return;
+    }
+
+    if (!targetUnit.source3d) {
+      hasGlbLoaded = false;
+      if (glbAnimSectionEl) glbAnimSectionEl.hidden = true;
+      viewport3d.showUnitVoxels(activeFramePixels(targetUnit) || targetUnit.pixels, targetUnit.gridSize);
+      viewport3d.applyCameraState(view3d);
+      renderGlbBudget(null);
+      renderMaterialSummary(null);
+      sync3dControls(targetUnit);
+      sync3dTeamPreview();
+      return;
+    }
+
+    let bytes;
+    try {
+      bytes = projectApi.base64ToBytes(targetUnit.source3d.glbBase64);
+    } catch (error) {
+      hasGlbLoaded = false;
+      if (glbAnimSectionEl) glbAnimSectionEl.hidden = true;
+      viewport3d.showUnitVoxels(activeFramePixels(targetUnit) || targetUnit.pixels, targetUnit.gridSize);
+      renderGlbBudget(null);
+      renderMaterialSummary(null);
+      sync3dControls(targetUnit);
+      const message = error instanceof Error ? error.message : String(error);
+      setStatus(`failed to decode saved .glb: ${message}`, true);
+      return;
+    }
+
+    viewport3d
+      .loadGlb(bytes.buffer, targetUnit.source3d.filename)
+      .then((result) => {
+        if (token !== glbLoadToken) return;
+        hasGlbLoaded = true;
+        viewport3d.setModelTransform(view3d);
+        viewport3d.applyCameraState(view3d);
+        renderGlbBudget(result);
+        renderMaterialSummary(result.materialSummary);
+        populateGlbClips(result.clipNames, view3d);
+        if (result.clipNames.length > 0) {
+          viewport3d.setGlbClip(view3d.clipIndex, view3d.clipScrub);
+        }
+        sync3dControls(targetUnit);
+        sync3dTeamPreview();
+      })
+      .catch((error) => {
+        if (token !== glbLoadToken) return;
+        hasGlbLoaded = false;
+        if (glbAnimSectionEl) glbAnimSectionEl.hidden = true;
+        viewport3d.showUnitVoxels(activeFramePixels(targetUnit) || targetUnit.pixels, targetUnit.gridSize);
+        renderGlbBudget(null);
+        renderMaterialSummary(null);
+        sync3dControls(targetUnit);
+        const message = error instanceof Error ? error.message : String(error);
+        setStatus(`.glb restore failed: ${message}`, true);
+      });
+  }
+
   function showViewport3dError(message) {
     viewport3dError = message;
     if (!viewport3dEl) return;
@@ -1050,12 +1249,16 @@
       return null;
     }
     try {
-      viewport3d = api.createViewport3D(viewport3dEl);
+      viewport3d = api.createViewport3D(viewport3dEl, {
+        onCameraChange: (camState) => {
+          const view3d = ensureView3d(activeUnit());
+          view3d.cameraPreset = camState.cameraPreset;
+          view3d.cameraPos = camState.cameraPos;
+          view3d.cameraTarget = camState.cameraTarget;
+          view3d.cameraZoom = camState.cameraZoom;
+        },
+      });
       viewport3d.resize();
-      if (!hasGlbLoaded) {
-        const unit = activeUnit();
-        viewport3d.showUnitVoxels(activeFramePixels(unit) || unit.pixels, unit.gridSize);
-      }
       return viewport3d;
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
@@ -1082,10 +1285,7 @@
       const vp = ensureViewport3d();
       if (vp) {
         vp.setActive(true);
-        if (!hasGlbLoaded) {
-          const unit = activeUnit();
-          vp.showUnitVoxels(activeFramePixels(unit) || unit.pixels, unit.gridSize);
-        }
+        syncViewport3dToUnit(activeUnit());
       }
     } else if (viewport3d) {
       viewport3d.setActive(false);
@@ -1173,7 +1373,10 @@
   window.addEventListener('tankmech:viewport3d-ready', () => {
     if (activeMode === '3d') {
       const vp = ensureViewport3d();
-      if (vp) vp.setActive(true);
+      if (vp) {
+        vp.setActive(true);
+        syncViewport3dToUnit(activeUnit());
+      }
     }
   });
 
@@ -1186,6 +1389,12 @@
   for (const button of document.querySelectorAll('.panel-3d button[data-camera]')) {
     button.addEventListener('click', () => {
       const preset = button.dataset.camera;
+      const unit = activeUnit();
+      const view3d = ensureView3d(unit);
+      view3d.cameraPreset = preset;
+      view3d.cameraPos = null;
+      view3d.cameraTarget = null;
+      view3d.cameraZoom = null;
       for (const other of document.querySelectorAll('.panel-3d button[data-camera]')) {
         other.classList.toggle('active', other === button);
       }
@@ -1194,15 +1403,78 @@
     });
   }
 
+  function applyTransformInputs() {
+    const unit = activeUnit();
+    const view3d = ensureView3d(unit);
+    const yaw = Number(glbYawEl && glbYawEl.value);
+    const scale = Number(glbScaleEl && glbScaleEl.value);
+    const ox = Number(glbOffsetXEl && glbOffsetXEl.value);
+    const oy = Number(glbOffsetYEl && glbOffsetYEl.value);
+    const oz = Number(glbOffsetZEl && glbOffsetZEl.value);
+    view3d.modelYawDeg = Number.isFinite(yaw) ? yaw : 0;
+    view3d.modelScale = Number.isFinite(scale)
+      ? Math.max(projectApi.MIN_MODEL_SCALE, Math.min(projectApi.MAX_MODEL_SCALE, scale))
+      : 1;
+    view3d.modelOffset = [
+      Number.isFinite(ox) ? ox : 0,
+      Number.isFinite(oy) ? oy : 0,
+      Number.isFinite(oz) ? oz : 0,
+    ];
+    if (viewport3d) {
+      viewport3d.setModelTransform(view3d);
+    }
+  }
+
+  for (const input of [glbYawEl, glbScaleEl, glbOffsetXEl, glbOffsetYEl, glbOffsetZEl]) {
+    input?.addEventListener('input', applyTransformInputs);
+  }
+
+  glbResetViewBtn?.addEventListener('click', () => {
+    const unit = activeUnit();
+    const view3d = ensureView3d(unit);
+    view3d.modelYawDeg = 0;
+    view3d.modelOffset = [0, 0, 0];
+    view3d.modelScale = 1;
+    view3d.cameraPreset = 'iso';
+    view3d.cameraPos = null;
+    view3d.cameraTarget = null;
+    view3d.cameraZoom = null;
+    sync3dControls(unit);
+    if (viewport3d) {
+      viewport3d.setModelTransform(view3d);
+      viewport3d.setCameraPreset('iso');
+    }
+    setStatus(`reset pivot & camera for ${unit.name}`);
+  });
+
   showVoxels3dBtn?.addEventListener('click', () => {
     const vp = ensureViewport3d();
     if (!vp) return;
+    const unit = activeUnit();
+    if (unit.source3d && !hasGlbLoaded) {
+      syncViewport3dToUnit(unit);
+      setStatus(`showing .glb for ${unit.name}`);
+      return;
+    }
+    glbLoadToken++;
     hasGlbLoaded = false;
     if (glbAnimSectionEl) glbAnimSectionEl.hidden = true;
-    const unit = activeUnit();
     vp.showUnitVoxels(activeFramePixels(unit) || unit.pixels, unit.gridSize);
     renderGlbBudget(null);
-    setStatus(`showing 2D voxels for ${unit.name}`);
+    renderMaterialSummary(null);
+    sync3dControls(unit);
+    setStatus(unit.source3d
+      ? `previewing 2D voxels for ${unit.name} (.glb kept)`
+      : `showing 2D voxels for ${unit.name}`);
+  });
+
+  clearGlbBtn?.addEventListener('click', () => {
+    const unit = activeUnit();
+    if (!unit.source3d) return;
+    unit.source3d = null;
+    renderUnitList();
+    syncViewport3dToUnit(unit);
+    setStatus(`cleared .glb from ${unit.name}`);
   });
 
   importGlbBtn?.addEventListener('click', () => {
@@ -1219,53 +1491,115 @@
       setStatus('3D viewport is not ready', true);
       return;
     }
+    const unit = activeUnit();
+    const view3d = ensureView3d(unit);
+    const token = ++glbLoadToken;
     try {
       const buf = await file.arrayBuffer();
-      const result = await vp.loadGlb(buf, file.name);
+      const safeFilename = (file.name || '').trim().slice(0, projectApi.MAX_SOURCE3D_FILENAME) || 'model.glb';
+      const glbBase64 = projectApi.bytesToBase64(new Uint8Array(buf));
+      const tooLargeToEmbed = glbBase64.length > projectApi.MAX_SOURCE3D_BASE64;
+      const result = await vp.loadGlb(buf, safeFilename);
+      if (token !== glbLoadToken) return;
+      unit.source3d = tooLargeToEmbed ? null : { filename: safeFilename, glbBase64 };
       hasGlbLoaded = true;
+      vp.setModelTransform(view3d);
+      vp.applyCameraState(view3d);
       renderGlbBudget(result);
-
-      if (glbClipEl && glbAnimSectionEl) {
-        glbClipEl.innerHTML = '';
-        if (result.clipNames.length > 0) {
-          for (let i = 0; i < result.clipNames.length; i++) {
-            const opt = document.createElement('option');
-            opt.value = String(i);
-            opt.textContent = result.clipNames[i];
-            glbClipEl.append(opt);
-          }
-          glbAnimSectionEl.hidden = false;
-          if (glbScrubEl) glbScrubEl.value = '0';
-          vp.setGlbClip(0, 0);
-        } else {
-          glbAnimSectionEl.hidden = true;
-        }
+      renderMaterialSummary(result.materialSummary);
+      populateGlbClips(result.clipNames, view3d);
+      if (result.clipNames.length > 0) {
+        vp.setGlbClip(view3d.clipIndex, view3d.clipScrub);
       }
+      sync3dControls(unit);
+      sync3dTeamPreview();
+      renderUnitList();
 
-      if (result.budget.ok) {
-        setStatus(`loaded ${file.name} (budget PASS)`);
+      if (tooLargeToEmbed) {
+        setStatus(`loaded ${safeFilename} (too large to embed in .tmproject.json; session only)`, true);
+      } else if (result.budget.ok) {
+        setStatus(`loaded ${safeFilename} (budget PASS)`);
       } else {
-        setStatus(`loaded ${file.name} (OVER BUDGET: ${result.budget.issues.length} issue${result.budget.issues.length === 1 ? '' : 's'})`, true);
+        setStatus(`loaded ${safeFilename} (OVER BUDGET: ${result.budget.issues.length} issue${result.budget.issues.length === 1 ? '' : 's'})`, true);
       }
-      log(`imported GLB ${file.name} (${result.stats.triangles} tris, budget ${result.budget.ok ? 'PASS' : 'FAIL'})`);
+      log(`imported GLB ${safeFilename} (${result.stats.triangles} tris, budget ${result.budget.ok ? 'PASS' : 'FAIL'}${tooLargeToEmbed ? ', not embedded' : ''})`);
     } catch (error) {
+      if (token !== glbLoadToken) return;
       const message = error instanceof Error ? error.message : String(error);
       setStatus(`.glb import failed: ${message}`, true);
     }
   });
 
   glbClipEl?.addEventListener('change', () => {
+    const unit = activeUnit();
+    const view3d = ensureView3d(unit);
+    const idx = Math.max(0, Math.floor(Number(glbClipEl.value) || 0));
+    view3d.clipIndex = idx;
     if (!viewport3d || !hasGlbLoaded) return;
-    const idx = Number(glbClipEl.value) || 0;
     const t = glbScrubEl ? Number(glbScrubEl.value) || 0 : 0;
     viewport3d.setGlbClip(idx, t);
   });
 
   glbScrubEl?.addEventListener('input', () => {
+    const unit = activeUnit();
+    const view3d = ensureView3d(unit);
+    const t = Math.max(0, Math.min(1, Number(glbScrubEl.value) || 0));
+    view3d.clipScrub = t;
     if (!viewport3d || !hasGlbLoaded) return;
     const idx = glbClipEl ? Number(glbClipEl.value) || 0 : 0;
-    const t = Number(glbScrubEl.value) || 0;
     viewport3d.setGlbClip(idx, t);
+  });
+
+  glbCaptureFramesEl?.addEventListener('input', () => {
+    const unit = activeUnit();
+    const view3d = ensureView3d(unit);
+    const rawCount = Number(glbCaptureFramesEl.value);
+    if (!Number.isFinite(rawCount)) return;
+    view3d.captureFrames = Math.max(1, Math.min(projectApi.MAX_FRAMES_PER_CLIP, Math.round(rawCount)));
+  });
+
+  captureTargetClipEl?.addEventListener('change', () => {
+    const nextClip = captureTargetClipEl.value === 'move' ? 'move' : 'idle';
+    if (nextClip === activeClip) return;
+    stopPlayback();
+    activeClip = nextClip;
+    activeFrameIndex = 0;
+    syncLayerPainter(activeUnit());
+    syncAnimBar();
+    renderPreview();
+  });
+
+  captureSupersampleEl?.addEventListener('change', () => {
+    const unit = activeUnit();
+    const view3d = ensureView3d(unit);
+    const val = Number(captureSupersampleEl.value);
+    if (projectApi.SUPERSAMPLE_OPTIONS.includes(val)) {
+      view3d.supersample = val;
+    }
+  });
+
+  captureAlphaThresholdEl?.addEventListener('input', () => {
+    const unit = activeUnit();
+    const view3d = ensureView3d(unit);
+    const raw = Number(captureAlphaThresholdEl.value);
+    if (!Number.isFinite(raw)) return;
+    const clamped = Math.min(255, Math.max(1, Math.round(raw)));
+    view3d.alphaThreshold = clamped;
+    if (captureAlphaValueEl) captureAlphaValueEl.textContent = String(clamped);
+  });
+
+  captureTeamSplitEl?.addEventListener('change', () => {
+    const unit = activeUnit();
+    const view3d = ensureView3d(unit);
+    const next = projectApi.TEAM_SPLIT_MODES.includes(captureTeamSplitEl.value)
+      ? captureTeamSplitEl.value
+      : 'off';
+    view3d.teamSplitMode = next;
+    sync3dTeamPreview();
+  });
+
+  preview3dTeamTintEl?.addEventListener('change', () => {
+    sync3dTeamPreview();
   });
 
   capture2dBtn?.addEventListener('click', () => {
@@ -1275,20 +1609,66 @@
       return;
     }
     const unit = activeUnit();
-    const captured = vp.captureToPixels(unit.gridSize);
+    const view3d = ensureView3d(unit);
+    const mode = view3d.teamSplitMode;
+    const clipLabel = activeClip === 'idle' ? 'Idle' : 'Move';
+
+    if (mode === 'off') {
+      const captured = vp.captureToPixels(unit.gridSize, {
+        supersample: view3d.supersample,
+        alphaThreshold: view3d.alphaThreshold,
+      });
+      pushHistory(unit);
+      if (activeLayer === 'body' && currentClip(unit).frames.length === 0) {
+        currentClip(unit).frames.push(captured);
+        activeFrameIndex = 0;
+      } else {
+        setActiveLayerPixels(unit, captured);
+      }
+      syncLayerPainter(unit);
+      syncAnimBar();
+      renderPreview();
+      syncPaintWarning();
+      setStatus(`captured ${captured.size} pixels to 2D (${clipLabel} frame ${activeFrameIndex + 1})`);
+      return;
+    }
+
+    const { body, trim } = vp.captureSplitToPixels(unit.gridSize, {
+      supersample: view3d.supersample,
+      alphaThreshold: view3d.alphaThreshold,
+      teamSplitMode: mode,
+    });
     pushHistory(unit);
-    if (activeLayer === 'body' && currentClip(unit).frames.length === 0) {
-      currentClip(unit).frames.push(captured);
+    const clip = currentClip(unit);
+    if (clip.frames.length === 0) {
+      clip.frames.push(body);
       activeFrameIndex = 0;
     } else {
-      setActiveLayerPixels(unit, captured);
+      const idx = clampActiveFrameIndex(unit);
+      clip.frames[idx] = body;
+      if (activeClip === 'idle' && idx === 0) {
+        unit.pixels = body;
+      }
     }
+    if (activeClip === 'idle' && activeFrameIndex === 0) {
+      unit.pixels = body;
+    }
+    if (trim !== null) {
+      unit.trimPixels = trim;
+    }
+    unit.paint = 'team';
+    if (paintModeEl) paintModeEl.value = 'team';
     syncLayerPainter(unit);
     syncAnimBar();
     renderPreview();
     syncPaintWarning();
-    const clipLabel = activeClip === 'idle' ? 'Idle' : 'Move';
-    setStatus(`captured ${captured.size} pixels to 2D (${clipLabel} frame ${activeFrameIndex + 1})`);
+
+    if (mode === 'material' && trim !== null) {
+      const hint = trim.size === 0 ? ' (no trim meshes matched; prefix trim_ or paint Trim layer)' : '';
+      setStatus(`captured ${body.size} body + ${trim.size} trim pixels (${clipLabel} frame ${activeFrameIndex + 1})${hint}`);
+    } else {
+      setStatus(`captured ${body.size} grayscale body pixels (${clipLabel} frame ${activeFrameIndex + 1})`);
+    }
   });
 
   glbCaptureClipBtn?.addEventListener('click', () => {
@@ -1298,17 +1678,30 @@
       return;
     }
     const unit = activeUnit();
+    const view3d = ensureView3d(unit);
+    const mode = view3d.teamSplitMode;
     const clipIndex = glbClipEl ? Number(glbClipEl.value) || 0 : 0;
     const rawCount = glbCaptureFramesEl ? Number(glbCaptureFramesEl.value) : 6;
     const frameCount = Math.max(1, Math.min(projectApi.MAX_FRAMES_PER_CLIP, Math.round(rawCount || 6)));
     if (glbCaptureFramesEl) glbCaptureFramesEl.value = String(frameCount);
 
-    const frames = vp.captureClipToFrames(clipIndex, frameCount, unit.gridSize);
+    const { frames, trim } = vp.captureClipSplitToFrames(clipIndex, frameCount, unit.gridSize, {
+      supersample: view3d.supersample,
+      alphaThreshold: view3d.alphaThreshold,
+      teamSplitMode: mode,
+    });
     pushHistory(unit);
     const targetClip = currentClip(unit);
     targetClip.frames = frames;
     if (activeClip === 'idle' && frames.length > 0) {
       unit.pixels = frames[0];
+    }
+    if (trim !== null) {
+      unit.trimPixels = trim;
+    }
+    if (mode === 'grayscale' || mode === 'material') {
+      unit.paint = 'team';
+      if (paintModeEl) paintModeEl.value = 'team';
     }
     activeFrameIndex = 0;
     syncLayerPainter(unit);
@@ -1316,7 +1709,14 @@
     renderPreview();
     syncPaintWarning();
     const clipLabel = activeClip === 'idle' ? 'Idle' : 'Move';
-    setStatus(`captured ${frames.length} frames to 2D (${clipLabel})`);
+    if (mode === 'material' && trim !== null) {
+      const hint = trim.size === 0 ? '; no trim meshes matched' : `; ${trim.size} trim pixels from frame 1`;
+      setStatus(`captured ${frames.length} body frames to 2D (${clipLabel}${hint})`);
+    } else if (mode === 'grayscale') {
+      setStatus(`captured ${frames.length} grayscale frames to 2D (${clipLabel})`);
+    } else {
+      setStatus(`captured ${frames.length} frames to 2D (${clipLabel})`);
+    }
   });
 
   // --- exports ------------------------------------------------------------------------------
@@ -1334,20 +1734,20 @@
       const animPngsByUnitId = {};
       for (const unit of project.units) {
         const id = projectApi.slugify(unit.name);
-        pngByUnitId[id] = previewApi.frameDataUrl(unit.pixels, grid.width, unit.gridSize);
+        pngByUnitId[id] = previewApi.frameDataUrl(unit.pixels, unit.gridSize, unit.gridSize);
         if (unit.trimPixels instanceof Map && unit.trimPixels.size > 0) {
-          trimPngByUnitId[id] = previewApi.frameDataUrl(unit.trimPixels, grid.width, unit.gridSize);
+          trimPngByUnitId[id] = previewApi.frameDataUrl(unit.trimPixels, unit.gridSize, unit.gridSize);
         }
         if (projectApi.unitHasAnimation(unit)) {
           const animEntry = {};
           if (unit.clips.idle.frames.length > 1) {
             animEntry.idle = unit.clips.idle.frames.map((frame) =>
-              previewApi.frameDataUrl(frame, grid.width, unit.gridSize)
+              previewApi.frameDataUrl(frame, unit.gridSize, unit.gridSize)
             );
           }
           if (unit.clips.move.frames.length > 0) {
             animEntry.move = unit.clips.move.frames.map((frame) =>
-              previewApi.frameDataUrl(frame, grid.width, unit.gridSize)
+              previewApi.frameDataUrl(frame, unit.gridSize, unit.gridSize)
             );
           }
           animPngsByUnitId[id] = animEntry;

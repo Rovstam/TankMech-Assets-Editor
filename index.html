@@ -193,7 +193,7 @@
         font-size: 12px;
       }
       .row { display: flex; gap: 6px; }
-      .row > * { flex: 1; }
+      .row > * { flex: 1; min-width: 0; }
       .paint-warning {
         margin: 0;
         padding: 6px 8px;
@@ -284,6 +284,8 @@
         padding: 6px 8px;
         font: inherit;
         font-size: 12px;
+        width: 100%;
+        min-width: 0;
       }
       .panel-3d button { cursor: pointer; }
       .panel-3d button:hover:not(:disabled) { border-color: var(--accent); }
@@ -302,6 +304,23 @@
         gap: 6px;
         padding-top: 8px;
         border-top: 1px solid var(--edge);
+      }
+      .panel-3d label.checkbox-row {
+        flex-direction: row;
+        align-items: center;
+        gap: 6px;
+        cursor: pointer;
+        color: var(--text);
+      }
+      .panel-3d label.checkbox-row input[type="checkbox"] {
+        width: auto;
+        margin: 0;
+        accent-color: var(--accent);
+      }
+      .material-summary {
+        margin: 0;
+        font-size: 11px;
+        color: var(--muted);
       }
       .glb-budget {
         display: flex;
@@ -454,6 +473,7 @@
             <option value="16" selected>16×16</option>
             <option value="32">32×32</option>
             <option value="64">64×64</option>
+            <option value="128">128×128</option>
           </select>
         </label>
         <label>Display width (world units)<input id="width" type="number" value="36" min="1" max="256" /></label>
@@ -533,6 +553,7 @@
               <button id="import-glb" type="button">Import .glb</button>
               <button id="show-voxels-3d" type="button">Show 2D voxels</button>
             </div>
+            <button id="clear-glb" type="button" disabled>Clear .glb</button>
             <input id="import-glb-input" type="file" accept=".glb" hidden />
             <div class="panel-3d-section">
               <h3>Camera</h3>
@@ -541,6 +562,63 @@
                 <button type="button" data-camera="iso" class="active">3/4 Ortho</button>
                 <button type="button" data-camera="orbit">Free Orbit</button>
               </div>
+              <p class="hint">Top-down rotates cleanly in-game; 3/4 Ortho is static-angle.</p>
+            </div>
+            <div class="panel-3d-section" id="capture-settings-section">
+              <h3>Capture Settings</h3>
+              <div class="row">
+                <label>Target clip
+                  <select id="capture-target-clip">
+                    <option value="idle" selected>Idle</option>
+                    <option value="move">Move</option>
+                  </select>
+                </label>
+                <label>Supersampling
+                  <select id="capture-supersample">
+                    <option value="1">1× (Nearest)</option>
+                    <option value="2" selected>2× (SSAA)</option>
+                    <option value="4">4× (SSAA)</option>
+                  </select>
+                </label>
+              </div>
+              <label>Alpha cutoff (<span id="capture-alpha-value">128</span>)
+                <input id="capture-alpha-threshold" type="range" min="1" max="255" step="1" value="128" />
+              </label>
+              <label>Team mask / split
+                <select id="capture-team-split">
+                  <option value="off" selected>Direct colors</option>
+                  <option value="grayscale">Grayscale body (team paint)</option>
+                  <option value="material">Auto split Body + Trim</option>
+                </select>
+              </label>
+              <label class="checkbox-row">
+                <input id="preview-3d-team-tint" type="checkbox" />
+                <span>Preview team tint in 3D</span>
+              </label>
+              <p id="glb-material-summary" class="material-summary" hidden></p>
+            </div>
+            <div class="panel-3d-section" id="glb-transform-section">
+              <h3>Model Alignment / Pivot</h3>
+              <div class="row">
+                <label>Yaw (deg)
+                  <input id="glb-yaw" type="number" step="5" value="0" />
+                </label>
+                <label>Scale
+                  <input id="glb-scale" type="number" min="0.1" max="5" step="0.1" value="1" />
+                </label>
+              </div>
+              <div class="row">
+                <label>Offset X
+                  <input id="glb-offset-x" type="number" step="0.1" value="0" />
+                </label>
+                <label>Offset Y
+                  <input id="glb-offset-y" type="number" step="0.1" value="0" />
+                </label>
+                <label>Offset Z
+                  <input id="glb-offset-z" type="number" step="0.1" value="0" />
+                </label>
+              </div>
+              <button id="glb-reset-view" type="button">Reset pivot &amp; camera</button>
             </div>
             <button id="capture-2d" type="button" class="primary">Take picture for 2D</button>
             <div id="glb-anim-section" class="panel-3d-section" hidden>
@@ -588,6 +666,7 @@
     <script src="project.js"></script>
     <script src="painter.js"></script>
     <script src="preview.js"></script>
+    <script src="capture.js"></script>
     <script src="glb-budget.js"></script>
     <script src="editor.js"></script>
     <script type="module" src="viewport3d.js"></script>
